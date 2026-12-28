@@ -3,6 +3,7 @@ node_modules/
 
 # build / test artifacts
 tools/out/
+dist/
 *.log
 *.tmp
 npm-debug.log*

@@ -34,18 +34,22 @@ plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.0�
 docs/
   ARCHITECTURE.md               架构、协议与演进记录
   PROGRESS.md                   2026-12-28 进度快照与“对照正版 Skydive 的差距”评估
+  INSTALL.md                    给试用者的安装/安全/反馈说明
 tools/
   build-native.ps1              重新编译 sidecar 并部署到 ~/.dsh-skydive-flow/bin
+  package-release.ps1           生成分享包 dist\SkydiveFlow-<version>.zip
   smoke-sidecar.mjs 等           手动冒烟/测试脚本
+install.cmd / install.ps1       分享包安装脚本（复制插件 + 检查 DSH + 打开目录/指引）
+uninstall.cmd / uninstall.ps1   分享包卸载脚本
 ```
 
 ## 安装与运行（Windows）
 
-前提：Windows 10/11 x64、DSH Desktop（本机运行于 0.4.0-rc.1）、安装时需要能访问 DSH 的 desktop profile。
+前提：Windows 10/11 x64、DSH Desktop（在 0.4.0-rc.1 上开发/测试，`plugin/package.json` 声明 `engines.dsh: ^0.4.0-rc.1`）。要让它在屏幕上“看”并操作，DSH 的默认模型需支持图片输入；语音还需要 DSH 的语音输入/转写服务可用（纯文字输入不依赖语音服务）。
 
-1. 在 DSH 的插件管理里安装本地目录 `plugin/`（本机是 link 方式挂载到 desktop profile，包名 `@local/dsh-skydive-flow`），并启用。
-2. 无需另行构建 sidecar：仓库自带 `plugin/native/SkydiveOverlay.exe`；插件加载时会把它复制到 `%USERPROFILE%\.dsh-skydive-flow\bin` 并启动。
-3. DSH 页面右上角出现 **Skydive Flow** 胶囊、屏幕左上角出现黑色浮窗即装好。
+**分享给朋友试用（推荐）**：用 `tools\package-release.ps1` 生成 `dist\SkydiveFlow-<version>.zip`（含插件、预编译 sidecar、`install.cmd` / `uninstall.cmd` 和 [docs/INSTALL.md](docs/INSTALL.md)）。对方完整解压后双击 `install.cmd`，脚本把插件复制到 `%LOCALAPPDATA%\SkydiveFlow\plugin` 并打开该目录；最后在 DSH 里用「插件 → 添加插件 → 本地目录」选它（或让 DSH 助手用 `plugin_manager` 安装该目录）并启用即可。安装脚本不改 DSH profile。
+
+**从源码安装**：在 DSH 的插件管理里把本地目录 `plugin/` 作为插件安装并启用（本机是 link 方式挂载到 desktop profile，包名 `@local/dsh-skydive-flow`）。无需另行构建 sidecar：仓库自带 `plugin/native/SkydiveOverlay.exe`，插件加载时会把它复制到 `%USERPROFILE%\.dsh-skydive-flow\bin` 并启动。DSH 页面右上角出现 **Skydive Flow** 胶囊、屏幕左上角出现黑色浮窗即装好（看不到胶囊就刷新一下 DSH 页面）。
 
 修改 C# 后重建（需要 .NET Framework 4.x 的 `csc.exe`；重建前先在插件管理里停用插件并结束 `SkydiveOverlay` 进程）：
 
@@ -76,7 +80,7 @@ node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
 - **语音**：ASR 转文字再进模型（不是音频 token 直喂）；TTS 播报期间连续聆听静音，没有无热键的声学打断；TTS 无队列。
 - **操控**：坐标由视觉模型目测 0..1000 归一化，小按钮易偏；只有 click / move / type / key / scroll / wait，**没有拖拽、长按、悬停、元素级定位**。
 - **门禁**：Chromium/Electron 网页内容里 UIA 只能读到文档级节点，点击类风险目标主要靠“输入后回车”兜底和模型主动 `confirm`。
-- **平台**：仅 Windows + DSH Desktop；无安装器/首次引导/自动更新；私有原型，未声明开源许可证。
+- **平台**：仅 Windows + DSH Desktop；有分享包与 `install.cmd` 安装脚本（复制插件、检查环境；最后一步需在 DSH 里点一次「添加插件」，脚本不自动改 profile）；无自动注册/自动更新/代码签名/首次引导；私有原型，未声明开源许可证。
 
 完整开发日志与实测记录见 [plugin/README.md](plugin/README.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，对照正版的功能差距与优先级见 [docs/PROGRESS.md](docs/PROGRESS.md)。
 
