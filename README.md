@@ -12,6 +12,8 @@
 - **边说边做**：语音稳定到一定长度且含动作词时提前执行；执行期间可继续补充/改口（转向时保留已完成步骤）。
 - **多步任务**：模型输出 `look` 后自动重新抓取截图、携带“已执行动作 + 上一轮备注”继续决策（默认最多 4 轮，可在设置里调 1–8）。
 - **随时打断**：F10 / 胶囊「急停」/ 语音“停止、取消、停、急停”；TTS 播报中单击浮窗或按 F9 会打断播报并保持/开启聆听。
+- **本地即时指令（不调模型、不抓图）**：把当前窗口最小化/最大化/还原、显示桌面、鼠标移到屏幕中央/四角、“打开记事本/微信/浏览器/QQ…”（本地开始菜单/桌面快捷方式索引，叫不准自动交回模型）、“你好/谢谢”等简单寒暄。实测首 token 0ms、首动作 4–82ms、完成 0.1–0.3 秒；必须问模型的任务首 token 约 1.3–1.4 秒（模型自身耗时，见 [docs/SPEED.md](docs/SPEED.md)）。
+- **时延观测**：`skydive_flow_status` 显示最近一次“触发 → 首 token（instant/model）→ 首动作 → 完成”；事件流有 `metric` 事件（prepare / ttft / instant / act）。
 - **用户接管**：操作期间移动鼠标（>18px）或按键/点击 → 自动暂停并交还控制；说“继续/恢复/继续任务/接着做”或调用 `skydive_flow_resume` 恢复。
 - **确认流**：模型可用 `confirm` 停下等确认；确认按钮（浮窗/胶囊）或语音“允许/确认/确认授权、拒绝/取消”均可答复。
 - **本地安全门禁**：`type/key` 前用 UIA 检查密码框焦点并拒绝；点击/回车前探测目标名称，命中高危词（删除、支付、发送…）强制走确认；刚 `type` 过文字再按回车也强制确认（覆盖 Chromium/Electron 网页内容探测不到按钮名的情况）。可在设置里关闭。
@@ -21,7 +23,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.0）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.1）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
@@ -30,13 +32,14 @@ plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.0�
   package.json / locale / icon
   native/SkydiveOverlay.cs      原生 WinForms sidecar 源码：浮窗、热键、麦克风 VAD、TTS、键鼠注入、UIA 门禁、UIA 探测
   native/SkydiveOverlay.exe     已构建的 sidecar（Windows x64，随仓库提供）
-  test/engine.test.mjs          引擎单测（21 项）
+  test/engine.test.mjs          引擎单测（25 项）
   test/client.test.mjs          Client 渲染冒烟测试（5 项，不启动浏览器）
   README.md                     详细开发日志、实测记录与已知限制
 docs/
   ARCHITECTURE.md               架构、协议与演进记录
   PROGRESS.md                   2026-12-28 进度快照与“对照正版 Skydive 的差距”评估
   INSTALL.md                    给试用者的安装/安全/反馈说明
+  SPEED.md                      2026-12-29 速度优化笔记：公开插件调研、耗时拆解、实测与下一步
 tools/
   build-native.ps1              重新编译 sidecar 并部署到 ~/.dsh-skydive-flow/bin
   package-release.ps1           生成分享包 dist\SkydiveFlow-<version>.zip
@@ -73,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-native.ps1
 node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
 ```
 
-当前 **26 项全部通过**（引擎 21 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本。
+当前 **30 项全部通过**（引擎 25 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本。
 
 ## 已知限制（务必先读）
 

@@ -125,6 +125,8 @@ namespace SkydiveFlow
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
         [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
@@ -326,6 +328,49 @@ namespace SkydiveFlow
                 if (dx != 0) Win32.mouse_event(Win32.MOUSEEVENTF_HWHEEL, 0, 0, dx * 120, UIntPtr.Zero);
                 return;
             }
+            if (kind == "window")
+            {
+                // 本地即时指令（Host 的 buildInstantPlan）：不需要模型/截图，直接操作当前前台窗口。
+                // 浮窗自身是 WS_EX_NOACTIVATE，不会成为前台；前台始终是用户正在用的那个应用。
+                string op = Bridge.Str(a, "op", "").ToLowerInvariant();
+                IntPtr fg = Win32.GetForegroundWindow();
+                if (fg == IntPtr.Zero) throw new Exception("没有找到当前前台窗口");
+                int cmd;
+                if (op == "minimize") cmd = 6;       // SW_MINIMIZE
+                else if (op == "maximize") cmd = 3;  // SW_MAXIMIZE
+                else if (op == "restore") cmd = 9;   // SW_RESTORE
+                else throw new Exception("不支持的窗口操作: " + op);
+                Win32.ShowWindow(fg, cmd);
+                Thread.Sleep(30);
+                Bridge.EmitLog("window " + op + " -> hwnd " + fg);
+                return;
+            }
+            if (kind == "launch")
+            {
+                // 本地即时指令：启动开始菜单/桌面索引到的 .lnk 快捷方式。只接受 .lnk，避免任意 exe 被模型通过 DSL 启动。
+                string target = Bridge.Str(a, "path", "");
+                if (target.Length == 0) throw new Exception("launch 缺少目标路径");
+                // 只接受 .lnk 快捷方式，或 System32 下白名单内的系统工具 exe（防止模型用 DSL 启动任意程序）。
+                bool okLnk = target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
+                bool okSys = false;
+                if (!okLnk)
+                {
+                    try
+                    {
+                        string full = System.IO.Path.GetFullPath(target);
+                        string sys = System.IO.Path.GetFullPath(Environment.GetFolderPath(Environment.SpecialFolder.System)).TrimEnd('\\') + "\\";
+                        string name = System.IO.Path.GetFileName(full).ToLowerInvariant();
+                        string[] allow = { "notepad.exe", "calc.exe", "mspaint.exe", "explorer.exe", "taskmgr.exe", "cmd.exe" };
+                        okSys = full.StartsWith(sys, StringComparison.OrdinalIgnoreCase) && Array.IndexOf(allow, name) >= 0;
+                    }
+                    catch { okSys = false; }
+                }
+                if (!okLnk && !okSys) throw new Exception("launch 只接受开始菜单/桌面快捷方式或白名单系统工具");
+                if (!System.IO.File.Exists(target)) throw new Exception("找不到启动目标: " + target);
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true });
+                Bridge.EmitLog("launch " + target);
+                return;
+            }
             throw new Exception("不支持的动作: " + kind);
         }
 
@@ -433,8 +478,9 @@ namespace SkydiveFlow
 
         const int Rate = 16000, FrameMs = 100, FrameBytes = 3200, NumBuffers = 8;
         const double Threshold = 0.022;
-        const int SilenceMs = 650, MinSpeechMs = 200;
-        const int PartialEveryMs = 600, PartialMinMs = 450;
+        // 速度调优（2026-12-29）：静音判定 650→450ms、partial 间隔 600→400ms、首个 partial 450→300ms。
+        const int SilenceMs = 450, MinSpeechMs = 200;
+        const int PartialEveryMs = 400, PartialMinMs = 300;
         IntPtr hwi = IntPtr.Zero;
         IntPtr[] hdrs;
         IntPtr[] datas;
@@ -671,7 +717,7 @@ namespace SkydiveFlow
             }
         }
 
-        /// <summary>说话过程中每约 600ms 发出一次当前句段的 partial 快照（audio_partial），让 Host 可以
+        /// <summary>说话过程中每约 400ms 发出一次当前句段的 partial 快照（audio_partial），让 Host 可以
         /// “话没说完就前置决策”；最终句段仍以 audio 发出。</summary>
         void MaybeEmitPartialLocked()
         {

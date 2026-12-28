@@ -67,6 +67,141 @@ export function looksLikeMessageInput(name) {
   return /消息|输入|回复|评论|留言|提问|message|chat|reply|comment|compose/.test(s)
 }
 
+// ---------------- 本地即时指令（绕过模型，零等待） ----------------
+// 只匹配“意思完全确定、不需要看屏幕就能做”的短命令；任何不确定/复合/否定说法都交回模型。
+const INSTANT_ANCHORS = [
+  ['左上角', 20, 20], ['右上角', 980, 20], ['左下角', 20, 980], ['右下角', 980, 980],
+  ['左上', 20, 20], ['右上', 980, 20], ['左下', 20, 980], ['右下', 980, 980],
+  ['中央', 500, 500], ['中心', 500, 500], ['中间', 500, 500], ['正中', 500, 500],
+]
+const INSTANT_CORNER_LABEL = { 左上: '左上角', 右上: '右上角', 左下: '左下角', 右下: '右下角' }
+const INSTANT_COMPOUND = /并|然后|接着|再|同时|后|点击|双击|输入|打开|关闭|保存|删除|发送|复制|粘贴|选中|按下|按住|滚动|拖/
+const INSTANT_NEGATION = /不要|别|不用|不必|停止|取消|拒绝|算了/
+
+function instantNormalize(text) {
+  return String(text ?? '')
+    .replace(/[\s\u3000]+/g, '')
+    .replace(/[，。！？、,.!?;；:：~～"“”'‘’]/g, '')
+    .replace(/^(?:请|麻烦|帮我|请你|麻烦你|能不能|可以|帮我)+/, '')
+}
+
+/**
+ * 把一条“完全确定”的短命令翻译成 DSL（直接执行，不调用模型）。不确定就返回 null，交回模型。
+ * 覆盖：当前窗口最小化/最大化/还原、显示桌面、鼠标移到屏幕指定位置、少量纯寒暄。
+ */
+export function buildInstantPlan(text) {
+  const t = instantNormalize(text)
+  if (!t || t.length > 40) return null
+  if (/^取消最大化$/.test(t)) return 'window restore\nsay 已还原窗口。\ndone'
+  if (INSTANT_NEGATION.test(t)) return null
+  // 纯寒暄：不走模型（“你好”“谢谢”等），也不碰桌面
+  if (/^(?:你好|您好|嗨|哈喽|hi|hello|hey|在吗|在不在|早上好|晚上好|下午好)$/i.test(t)) return 'say 我在。想让我做什么？\ndone'
+  if (/^(?:谢谢|多谢|感谢|thanks|thankyou)$/i.test(t)) return 'say 不客气。\ndone'
+  if (/^(?:你是谁|你叫什么|你叫什么名字|你是什么)$/.test(t)) return 'say 我是 Skydive Flow，用语音或文字指挥你的电脑。\ndone'
+  if (INSTANT_COMPOUND.test(t)) return null
+  if (/^(?:显示桌面|回到桌面|切到桌面|去桌面|最小化所有(?:窗口|程序|应用)|最小化全部(?:窗口|程序|应用)|最小化所有窗口和程序)$/.test(t)) {
+    return 'key win+d\nsay 已显示桌面。\ndone'
+  }
+  // 窗口控制必须整句就是这一件事：动词后置（把当前窗口最小化）或动词前置（最小化当前窗口），不带别的动作。
+  const winObj = '(?:当前|现在|这个|这|整个)?(?:窗口|页面|界面|应用|程序|它)?'
+  const winTail = '(?:吧|一下)?'
+  const winMin = new RegExp(`^(?:把|将)?${winObj}(?:给)?最小化${winTail}$`)
+  const winMax = new RegExp(`^(?:把|将)?${winObj}(?:给)?最大化${winTail}$`)
+  const minFirst = new RegExp(`^最小化${winObj}${winTail}$`)
+  const maxFirst = new RegExp(`^最大化${winObj}${winTail}$`)
+  if (winMin.test(t) || minFirst.test(t)) return 'window minimize\nsay 已最小化当前窗口。\ndone'
+  if (winMax.test(t) || maxFirst.test(t)) return 'window maximize\nsay 已最大化当前窗口。\ndone'
+  if (/^(?:把|将)?(?:当前|这个|现在的)?(?:窗口|页面)?(?:给)?(?:还原|恢复)(?:窗口|页面)?(?:大小)?(?:吧|一下)?$/.test(t)
+    || /^(?:窗口)?(?:还原|恢复)(?:窗口|页面|大小|一下)?$/.test(t)) {
+    return 'window restore\nsay 已还原窗口。\ndone'
+  }
+  const m = /^(?:把|将)?(?:鼠标|光标|指针)?(?:移动|移|放|挪)(?:一下)?(?:鼠标|光标|指针)?(?:到|至|去)?(?:屏幕|桌面)?(?:的)?(?:正)?(左上角|右上角|左下角|右下角|左上|右上|左下|右下|中央|中心|中间|正中)(?:位置|那里|这里|吧|一下)?$/.exec(t)
+  if (m) {
+    const hit = INSTANT_ANCHORS.find(([name]) => name === m[1])
+    if (hit) {
+      const where = INSTANT_CORNER_LABEL[hit[0]] || (hit[1] === 500 ? '中央' : hit[0])
+      return `move ${hit[1]} ${hit[2]}\nsay 已移动到屏幕${where}。\ndone`
+    }
+  }
+  return null
+}
+
+// ---------------- 本地应用启动（即时，不经过模型） ----------------
+// 从“打开 / 启动 / 开一下 X”里取出应用名；是否真的能即时启动由 host 的本地快捷方式索引决定，找不到就交回模型。
+export function extractAppLaunchQuery(text) {
+  const t = instantNormalize(text)
+  if (!t || t.length > 24) return null
+  if (INSTANT_NEGATION.test(t)) return null
+  const m = /^(?:打开|开启|启动|开一下|开下|运行)(?:一下)?(.+?)(?:吧|一下)?$/.exec(t)
+  if (!m || !m[1]) return null
+  const q = m[1]
+  // 应用名里不能夹带别的动作/连词（“打开记事本并输入你好”不是纯启动）
+  if (/并|然后|接着|再|同时|后|点击|双击|输入|关闭|保存|删除|发送|复制|粘贴|选中|按下|按住|滚动|拖/.test(q)) return null
+  return q
+}
+
+// 常见叫法 → 快捷方式名称候选（只在本地索引里查找，不联网、不调用模型）
+export const APP_ALIASES = {
+  '浏览器': ['Microsoft Edge', 'Google Chrome', 'Chrome', 'Edge'],
+  '谷歌浏览器': ['Google Chrome', 'Chrome'],
+  'edge': ['Microsoft Edge'],
+  'chrome': ['Google Chrome', 'Chrome'],
+  '记事本': ['记事本', 'Notepad'],
+  '计算器': ['计算器', 'Calculator'],
+  '画图': ['画图', 'Paint'],
+  '资源管理器': ['文件资源管理器', 'File Explorer', 'explorer'],
+  '文件管理器': ['文件资源管理器', 'File Explorer', 'explorer'],
+  '命令提示符': ['命令提示符', 'Command Prompt'],
+  '终端': ['Windows Terminal', 'Windows 终端', '终端'],
+  '设置': ['设置', 'Settings'],
+}
+
+function appNorm(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, '').replace(/[（）()\-_·]/g, '')
+}
+
+/** 在本地快捷方式列表里按名称/别名选一个最匹配的；宁可返回 null 也不猜。 */
+export function pickAppShortcut(items, query) {
+  if (!Array.isArray(items) || !items.length || !query) return null
+  // 先做“精确/前缀”匹配；中文泛化词绝不做包含匹配，避免“设置”→Reset Spyder Settings、“终端”→东方财富终端 这类误选。
+  const strict = (target) => {
+    const n = appNorm(target)
+    if (!n) return null
+    let best = null
+    for (const it of items) {
+      const name = appNorm(it && it.name)
+      if (!name) continue
+      let score = 0
+      if (name === n) score = 100
+      else if (name.startsWith(n)) score = 80 - (name.length - n.length)
+      if (score > 0 && (!best || score > best.score)) best = { it, score }
+    }
+    return best ? best.it : null
+  }
+  const direct = strict(query)
+  if (direct) return direct
+  const aliases = APP_ALIASES[appNorm(query)]
+  if (aliases) {
+    for (const a of aliases) {
+      const hit = strict(a)
+      if (hit) return hit
+    }
+  }
+  // 仅对 ASCII 查询做“包含”兜底（如 code → Visual Studio Code）
+  if (/^[a-z0-9][a-z0-9 .+#_-]*$/i.test(String(query).trim())) {
+    const q = appNorm(query)
+    let best = null
+    for (const it of items) {
+      const name = appNorm(it && it.name)
+      if (!name || !name.includes(q)) continue
+      const score = 60 - (name.length - q.length) * 0.5
+      if (!best || score > best.score) best = { it, score }
+    }
+    if (best) return best.it
+  }
+  return null
+}
+
 function toFiniteNumber(s) {
   if (s === '' || s == null) return NaN
   const n = Number(s)
@@ -159,6 +294,20 @@ export function parseActionLine(raw) {
     }
     case 'say': return rest ? { kind: 'say', text: rest } : null
     case 'confirm': return { kind: 'confirm', text: rest || '确认执行这个操作？' }
+    case 'window': {
+      const op = (parts[0] || '').toLowerCase()
+      if (op === 'minimize' || op === 'maximize' || op === 'restore') return { kind: 'window', op }
+      return null
+    }
+    case 'launch': {
+      // 参数是 base64url 编码的本地 .lnk 绝对路径（由 Host 的应用索引产生，模型无法凭空构造）
+      if (!rest || rest.length > 2048) return null
+      try {
+        const path = Buffer.from(rest, 'base64url').toString('utf8')
+        if (!path || path.includes('\u0000')) return null
+        return { kind: 'launch', path }
+      } catch { return null }
+    }
     case 'done': return { kind: 'done', text: rest }
     case 'look':
     case 'see':
@@ -221,7 +370,7 @@ export class SkydiveFlow {
    * @param {Partial<typeof DEFAULT_CONFIG>} [opts.config]
    * @param {()=>number} [opts.now]
    */
-  constructor({ decide, actuator, frameProvider = null, reflect = null, guard = null, config = {}, now = Date.now } = {}) {
+  constructor({ decide, actuator, frameProvider = null, reflect = null, guard = null, instantHint = null, config = {}, now = Date.now } = {}) {
     if (typeof decide !== 'function') throw new Error('decide is required')
     if (!actuator || typeof actuator.execute !== 'function') throw new Error('actuator.execute is required')
     this.config = { ...DEFAULT_CONFIG, ...config }
@@ -230,6 +379,7 @@ export class SkydiveFlow {
     this._frameProvider = frameProvider
     this._reflectFn = typeof reflect === 'function' ? reflect : null
     this._guardFn = typeof guard === 'function' ? guard : null
+    this._instantHintFn = typeof instantHint === 'function' ? instantHint : null
     this._now = now
     this._emitter = new EventEmitter()
     this._idleWaiters = []
@@ -534,7 +684,10 @@ export class SkydiveFlow {
     let round = 0
     while (round < maxRounds) {
       round++
-      await capture(round > 1 ? { round } : undefined)
+      // 宿主的即时指令（窗口控制 / 鼠标锚点 / 本地应用启动）不需要截图：跳过抓帧，省掉 100–300ms。
+      let localInstant = false
+      try { localInstant = Boolean(this._instantHintFn && this._instantHintFn(text)) } catch { localInstant = false }
+      if (!localInstant) await capture(round > 1 ? { round } : undefined)
       if (signal.aborted || runId !== this._runGen) return
       const parser = new StreamingActionParser()
       let stream

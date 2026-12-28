@@ -4,11 +4,12 @@
 
 ## 1. 当前状态
 
-- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.1.0 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.1.1 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
 - 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
 - 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
-- 自动化测试：**26 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 21 项 + Client 渲染 5 项。
+- 自动化测试：**30 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 25 项 + Client 渲染 5 项。
 - 分享试用包：`tools\package-release.ps1` 生成 `dist\SkydiveFlow-<版本>.zip`（插件 + 预编译 sidecar + `install.cmd`/`uninstall.cmd` + [INSTALL.md](INSTALL.md)）。安装脚本会复制插件到 `%LOCALAPPDATA%\SkydiveFlow\plugin`、检查 DSH 环境并打开该目录；**最后一步“在 DSH 里添加插件/启用”仍需在 DSH 内完成**（脚本不改 profile）。
+- 速度优化（2026-12-29）：本地即时指令（窗口最小化/最大化/还原、显示桌面、鼠标锚点、应用启动、寒暄）、后台应用索引、即时指令跳过抓屏、更早的 partial/静音判定、模型信息缓存、时延指标。详见 [SPEED.md](SPEED.md)。
 - 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径。
 - 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
 
@@ -26,6 +27,7 @@
 | 设置 | DSH 胶囊内「设置」面板：tts、partialAsr、safetyGate、reflect 开关；maxVisualSteps 1–8、earlyMinChars 4–30；落盘 `~/.dsh-skydive-flow/config.json`；工具 `skydive_flow_settings` |
 | 诊断 | `skydive_flow_events/diag/probe/listen/status/models`、`skydive_flow_settings`；sidecar `diag` 命令 |
 | Agent 工具 | `skydive_flow_run/stop/status/events/confirm/resume/settings/listen/diag/probe/voice/models` |
+| 本地即时指令（2026-12-29） | 窗口最小化/最大化/还原（Win32）、显示桌面、鼠标移动到屏幕中央/四角、打开本地有快捷方式的应用（开始菜单/桌面索引 + 内置系统工具）、简单寒暄；不调模型、不抓图；匹配不确定时交回模型；`window`/`launch` 动作与 `metric` 时延事件 |
 
 ## 3. 对照正版 Skydive 的完成度（自评）
 

@@ -8,8 +8,9 @@
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync } from 'node:fs'
-import { SkydiveFlow, assessRisk, looksLikeMessageInput } from './engine.js'
+import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
+import { readdir as readdirAsync } from 'node:fs/promises'
+import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut } from './engine.js'
 import { SidecarBridge } from './sidecar.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -110,8 +111,114 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
   }
   const recentEvents = () => eventsBuf.slice(-40)
 
+  // 最近一次“语音触发 → 首个模型 token / 首动作 / 完成”的时延快照，用于核对速度优化效果。
+  function computeLatency() {
+    let ti = -1
+    for (let i = eventsBuf.length - 1; i >= 0; i--) {
+      if (eventsBuf[i].kind === 'metric' && eventsBuf[i].name === 'ttft') { ti = i; break }
+    }
+    if (ti < 0) return null
+    const metric = eventsBuf[ti]
+    let trig = null
+    for (let i = ti - 1; i >= 0; i--) {
+      const k = eventsBuf[i].kind
+      if (k === 'final' || k === 'partial_commit') { trig = eventsBuf[i]; break }
+    }
+    if (!trig) {
+      // 文字输入（skydive_flow_run / 胶囊）没有 final/partial_commit，用进入 deciding 的时刻作为起点。
+      for (let i = ti - 1; i >= 0; i--) {
+        if (eventsBuf[i].kind === 'state' && eventsBuf[i].state === 'deciding') { trig = eventsBuf[i]; break }
+      }
+    }
+    if (!trig) return null
+    const after = eventsBuf.slice(ti + 1)
+    const firstAction = after.find((e) => e.kind === 'action')
+    const done = after.find((e) => e.kind === 'done')
+    return {
+      trigger: trig.kind,
+      source: metric.instant ? 'instant' : 'model',
+      ttftMs: metric.ms,
+      prepareMs: typeof metric.prepareMs === 'number' ? metric.prepareMs : null,
+      firstActionMs: firstAction ? firstAction.ts - trig.ts : null,
+      doneMs: done ? done.ts - trig.ts : null,
+      actionCount: after.filter((e) => e.kind === 'action').length,
+      pending: !done,
+    }
+  }
+
   const bridge = new SidecarBridge({ exePath, log })
   const sidecarAvailable = () => existsSync(exePath)
+
+  // 开始菜单 + 桌面的本地 .lnk 索引：“打开微信/记事本”这类命令即时启动，不调用模型。
+  // 扫描可能要 1 秒以上（OneDrive/杀软），所以：首次同步建索引；之后 stale-while-revalidate（旧表立即可用，后台异步刷新，5 分钟 TTL），绝不阻塞语音指令。
+  let appIndexAt = 0
+  let appIndexItems = []
+  let appIndexRefreshing = false
+  const APP_ROOTS = () => [
+    join(homedir(), 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    process.env.ProgramData ? join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs') : '',
+    join(homedir(), 'Desktop'),
+    process.env.PUBLIC ? join(process.env.PUBLIC, 'Desktop') : '',
+  ].filter(Boolean)
+  function appBuiltins() {
+    // 现代 Windows 的记事本/计算器/画图等是商店应用，不在开始菜单的 .lnk 里：内置几个系统工具（sidecar 只允许这些 System32 exe）。
+    const sys32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
+    const out = []
+    for (const [name, exe] of [['记事本', 'notepad.exe'], ['计算器', 'calc.exe'], ['画图', 'mspaint.exe'], ['资源管理器', 'explorer.exe'], ['文件管理器', 'explorer.exe'], ['任务管理器', 'taskmgr.exe'], ['命令提示符', 'cmd.exe']]) {
+      const p = join(sys32, exe)
+      if (existsSync(p)) out.push({ name, path: p, builtin: true })
+    }
+    return out
+  }
+  function scanAppShortcutsSync() {
+    const out = []
+    const walk = (dir, depth) => {
+      let entries
+      try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+      for (const e of entries) {
+        const p = join(dir, e.name)
+        if (e.isDirectory()) { if (depth > 0) walk(p, depth - 1) }
+        else if (/\.lnk$/i.test(e.name)) out.push({ name: e.name.replace(/\.lnk$/i, ''), path: p })
+      }
+    }
+    for (const r of APP_ROOTS()) walk(r, 4)
+    return out.concat(appBuiltins())
+  }
+  async function refreshAppIndex() {
+    if (appIndexRefreshing) return
+    appIndexRefreshing = true
+    try {
+      const out = []
+      const walk = async (dir, depth) => {
+        let entries
+        try { entries = await readdirAsync(dir, { withFileTypes: true }) } catch { return }
+        for (const e of entries) {
+          const p = join(dir, e.name)
+          if (e.isDirectory()) { if (depth > 0) await walk(p, depth - 1) }
+          else if (/\.lnk$/i.test(e.name)) out.push({ name: e.name.replace(/\.lnk$/i, ''), path: p })
+        }
+      }
+      for (const r of APP_ROOTS()) await walk(r, 4)
+      const items = out.concat(appBuiltins())
+      if (items.length) { appIndexItems = items; appIndexAt = Date.now() }
+    } catch { /* keep old index */ } finally { appIndexRefreshing = false }
+  }
+  function scanAppShortcuts() {
+    if (!appIndexItems.length) {
+      appIndexItems = scanAppShortcutsSync()
+      appIndexAt = Date.now()
+      return appIndexItems
+    }
+    if (Date.now() - appIndexAt > 300000) void refreshAppIndex() // 异步刷新，本次继续用旧索引
+    return appIndexItems
+  }
+  // “这条指令是否可能走本地即时路径”（用于让引擎在不必要时跳过抓屏/等帧）
+  function instantAvailable(text) {
+    if (buildInstantPlan(text)) return true
+    const q = extractAppLaunchQuery(text)
+    if (!q) return false
+    try { return Boolean(pickAppShortcut(scanAppShortcuts(), q)) } catch { return false }
+  }
 
   function pickModel() {
     let sel
@@ -122,20 +229,64 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     return { provider, model }
   }
 
-  /** 用 DSH Host 的 llm 服务流式生成 DSL 文本增量。 */
-  async function* decide({ text, frame, history, round = 1, actions = [], note = '' }, { signal }) {
-    let { provider, model } = pickModel()
-    let canSee = false
+  // 模型是否支持图片输入的缓存：每次决策都 resolveModelInfo 会多一次往返，缓存 60 秒。
+  const modelInfoCache = new Map()
+  async function canSeeModel(provider, model, signal) {
+    const key = provider + '|' + model
+    const hit = modelInfoCache.get(key)
+    if (hit && Date.now() - hit.at < 60000) return hit.canSee
     try {
       const info = await ctx.llm.resolveModelInfo(provider, model, signal)
-      canSee = Array.isArray(info?.inputModalities) && info.inputModalities.includes('image')
-    } catch { canSee = false }
+      const canSee = Array.isArray(info?.inputModalities) && info.inputModalities.includes('image')
+      modelInfoCache.set(key, { at: Date.now(), canSee })
+      return canSee
+    } catch (err) {
+      if (signal?.aborted) throw err
+      return false
+    }
+  }
+
+  /** 用 DSH Host 的 llm 服务流式生成 DSL 文本增量。 */
+  async function* decide({ text, frame, history, round = 1, actions = [], note = '' }, { signal }) {
+    const t0 = Date.now()
+    // 本地即时指令：确定性的短命令直接用内置 DSL，不抓图、不调模型（零模型延迟）
+    const instant = buildInstantPlan(text)
+    if (instant) {
+      pushEvent({ kind: 'metric', name: 'instant', ms: Date.now() - t0 })
+      pushEvent({ kind: 'metric', name: 'ttft', ms: Date.now() - t0, instant: true })
+      for (const line of instant.split('\n')) {
+        if (signal.aborted) return
+        yield line + '\n'
+      }
+      return
+    }
+    // 本地应用启动：只有本地快捷方式索引能确定匹配时才即时执行（“打开微信/记事本”这类常见命令不走模型）
+    const appQuery = extractAppLaunchQuery(text)
+    if (appQuery) {
+      let app = null
+      try { app = pickAppShortcut(scanAppShortcuts(), appQuery) } catch { app = null }
+      if (app) {
+        try {
+          const b64 = Buffer.from(String(app.path), 'utf8').toString('base64url')
+          const appName = String(app.name).replace(/[。.!！\s]+$/g, '')
+          const plan = `launch ${b64}\nsay 已打开${appName}。\ndone`
+          pushEvent({ kind: 'metric', name: 'instant', ms: Date.now() - t0 })
+          pushEvent({ kind: 'metric', name: 'ttft', ms: Date.now() - t0, instant: true })
+          for (const line of plan.split('\n')) {
+            if (signal.aborted) return
+            yield line + '\n'
+          }
+          return
+        } catch { /* fall through to model */ }
+      }
+    }
+    let { provider, model } = pickModel()
+    let canSee = await canSeeModel(provider, model, signal)
     // 可选：配置 visionModel / visionProvider 指定一个支持图片输入的模型来看图。
     if (frame?.jpeg && !canSee && config.visionModel) {
       const vp = config.visionProvider || provider
       try {
-        const vinfo = await ctx.llm.resolveModelInfo(vp, config.visionModel, signal)
-        if (Array.isArray(vinfo?.inputModalities) && vinfo.inputModalities.includes('image')) {
+        if (await canSeeModel(vp, config.visionModel, signal)) {
           provider = vp
           model = config.visionModel
           canSee = true
@@ -181,6 +332,8 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     parts.push('请直接从下一行动作开始输出。')
     const content = [{ type: 'text', text: parts.join('\n') }]
     if (imagePart) content.push(imagePart)
+    const prepareMs = Date.now() - t0
+    pushEvent({ kind: 'metric', name: 'prepare', ms: prepareMs, round })
     const stream = ctx.llm.stream({
       provider,
       model,
@@ -189,9 +342,16 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       messages: [{ role: 'user', content }],
       signal,
     })
+    let firstDelta = true
     for await (const chunk of stream) {
       if (signal.aborted) return
-      if (chunk.type === 'text-delta') yield chunk.text
+      if (chunk.type === 'text-delta') {
+        if (firstDelta) {
+          firstDelta = false
+          pushEvent({ kind: 'metric', name: 'ttft', ms: Date.now() - t0, prepareMs, round })
+        }
+        yield chunk.text
+      }
       else if (chunk.type === 'reasoning-delta') continue
       else if (chunk.type === 'finish') {
         const kind = chunk.reason?.kind
@@ -207,8 +367,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
   const actuator = {
     async execute(action, { signal } = {}) {
       if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
-      const reply = await bridge.request('action', { action }, { timeoutMs: 15000 })
-      return reply
+      const t0 = Date.now()
+      try {
+        const reply = await bridge.request('action', { action }, { timeoutMs: 15000 })
+        return reply
+      } finally {
+        pushEvent({ kind: 'metric', name: 'act', action: action?.kind, ms: Date.now() - t0 })
+      }
     },
   }
 
@@ -353,12 +518,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       actuator,
       reflect: config.reflect === true ? reflectRun : null,
       guard: safetyGuard,
+      instantHint: instantAvailable,
       frameProvider: sidecarAvailable() ? frameProvider : null,
       config: {
-        partialStableMs: 350,
-        partialCommitMinIntervalMs: Number(config.partialCommitMinIntervalMs ?? 900),
+        partialStableMs: 300,
+        partialCommitMinIntervalMs: Number(config.partialCommitMinIntervalMs ?? 700),
         minPartialChars: 4,
-        earlyMinChars: Number(config.earlyMinChars ?? 12),
+        earlyMinChars: Number(config.earlyMinChars ?? 10),
         earlyActionPattern: config.earlyActionPattern ?? '移动|移到|打开|点击|双击|输入|按下|滚动|切到|切换|拖|右键|关闭|启动|搜索|最大化|最小化|move|click|open|type|scroll|press',
         confirmTimeoutMs: 120000,
         reflectTimeoutMs: Number(config.reflectTimeoutMs ?? 4000),
@@ -370,6 +536,9 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     log('engine init failed:', clampModelError(err))
     throw err
   }
+
+  // 预热本地应用索引（后台异步；大约 0.5 秒后开始，不阻塞插件加载）
+  try { setTimeout(() => { void refreshAppIndex() }, 500) } catch { /* ignore */ }
 
   const sendUi = (patch) => {
     if (bridge.running) bridge.send({ cmd: 'ui', ...patch })
@@ -684,6 +853,8 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         output: toolOut,
         async execute() {
           const s = snapshot()
+          const L = s.latency
+          const latLine = L ? `最近时延：${L.trigger}${L.source === 'instant' ? '（本地即时，无模型）' : ''} · 首 token ${L.ttftMs ?? '—'}ms${L.prepareMs != null ? `（准备 ${L.prepareMs}ms）` : ''} · 首动作 ${L.firstActionMs != null ? L.firstActionMs + 'ms' : '—'} · 完成 ${L.doneMs != null ? L.doneMs + 'ms' : '（进行中）'}` : ''
           const lines = [
             `状态：${s.state}${s.pendingConfirm ? `（待确认：${s.pendingConfirm}）` : ''}`,
             s.goal ? `目标：${s.goal.split('\n').join(' / ')}` : '',
@@ -691,6 +862,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
             `动作：${s.actions.length ? s.actions.map((a) => a.kind + (a.x != null ? `(${Math.round(a.x)},${Math.round(a.y)})` : '')).join(' → ') : '(无)'}`,
             `sidecar：${s.sidecar.running ? '运行中' : s.sidecar.available ? '未启动' : '缺失'} · listening=${s.listening}`,
             `帧流：已缓存 ${s.frames?.streamed ?? 0} 帧${s.frames?.lastTs ? `（最近帧龄 ${Date.now() - s.frames.lastTs}ms）` : ''}`,
+            latLine,
             s.error ? `错误：${s.error}` : '',
           ].filter(Boolean)
           return { ok: !s.error, note: lines.join('\n') }
@@ -708,6 +880,10 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
           const n = Math.min(Math.max(Number(args.limit) || 30, 1), 120)
           const lines = eventsBuf.slice(-n).map((e) => {
             const t = new Date(e.ts).toISOString().slice(11, 23)
+            if (e.kind === 'metric') {
+              if (e.name === 'act') return `${t} metric act ${e.action || ''} ${e.ms}ms`.trim()
+              return `${t} metric ${e.name} ${e.ms}ms${e.instant ? ' (instant)' : ''}${e.prepareMs != null ? ` prepare=${e.prepareMs}ms` : ''}${e.round ? ` round=${e.round}` : ''}`
+            }
             const parts = [t, e.kind]
             if (e.state) parts.push(e.state)
             if (e.text) parts.push(String(e.text).replace(/\s+/g, ' ').slice(0, 70))
@@ -939,6 +1115,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     model: (() => { try { return pickModel() } catch (err) { return { error: clampModelError(err) } } })(),
     listening: listenOn,
     settings: effectiveSettings(),
+    latency: computeLatency(),
     frames: { streamed: streamFrameCount, lastTs: latestStreamFrame?.ts || 0 },
     events: recentEvents(),
   })

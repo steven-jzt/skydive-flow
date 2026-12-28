@@ -306,3 +306,14 @@ sidecar → Host：
   （覆盖 Chromium/Electron 网页内容 UIA 只能读到文档级节点的情况）。探测失败不阻塞。
 - 实测：`skydive_flow_probe` focus=true 读到 DSH 窗口 Document 名称；坐标探测在 Electron 窗口返回 Chrome Legacy Window /
   Group 级节点（有限），确认了需要“输入后回车”兜底。
+
+## 21. 速度优化（2026-12-29）
+
+- 调研公开插件 `dsh-skydive-win@3.6.1`（npm 源码）：本地即时通道 `instant.mjs`、常驻原生进程 `fast-desktop`、常驻 agent-desktop MCP、
+  warm/prewarm 子进程、intent 前置分类、SenseVoice 本地流式 + 云端校正；详见 `docs/SPEED.md`。
+- engine：`buildInstantPlan`（window/显示桌面/move 锚点/寒暄）、`extractAppLaunchQuery`、`pickAppShortcut`、`window`/`launch` DSL、
+  构造参数 `instantHint`（即时指令跳过抓帧）；单测 25 项（总 30）。
+- sidecar：`window`（Win32 ShowWindow）、`launch`（.lnk 或 System32 白名单 exe）；`SilenceMs=450`、`PartialEveryMs=400`、`PartialMinMs=300`。
+- Host：应用索引（开始菜单/桌面 .lnk + 内置系统工具；异步预热 + 5 分钟 TTL 的 SWR）、`canSeeModel` 60 秒缓存、
+  `metric` 事件（prepare/ttft/instant/act）、snapshot.latency 与 status 时延行；默认 partialStableMs 300、partialCommitMinIntervalMs 700、earlyMinChars 10。
+- 实测（本机单次）：即时指令 0ms 首 token、完成 121–251ms；模型聊天/截图 1.3–1.4s 首 token；详见 `docs/SPEED.md`。

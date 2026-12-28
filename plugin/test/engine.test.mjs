@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS } from '../engine.js'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut } from '../engine.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, timeoutMs = 1500) {
@@ -549,4 +549,129 @@ test('safety guard: non-risky actions run immediately, errors in the guard fail 
   await flow.whenIdle()
   assert.equal(actuator.calls.length, 4, 'stopped while waiting for confirmation -> no action')
   assert.equal(flow.state, 'idle')
+})
+
+test('parseActionLine: window action and instant planner (zero-model fast path)', () => {
+  assert.deepEqual(parseActionLine('window minimize'), { kind: 'window', op: 'minimize' })
+  assert.deepEqual(parseActionLine('window maximize'), { kind: 'window', op: 'maximize' })
+  assert.deepEqual(parseActionLine('window restore'), { kind: 'window', op: 'restore' })
+  assert.equal(parseActionLine('window explode'), null)
+
+  // 窗口控制：用户之前“最小化没点中”的那类指令现在完全不经过模型
+  assert.match(buildInstantPlan('把当前页面最小化。'), /^window minimize\nsay 已最小化当前窗口。\ndone$/)
+  assert.match(buildInstantPlan('最小化当前窗口'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化'), /^window minimize\n/)
+  assert.match(buildInstantPlan('把当前窗口最大化吧'), /^window maximize\n/)
+  assert.match(buildInstantPlan('还原窗口大小'), /^window restore\n/)
+  assert.match(buildInstantPlan('取消最大化'), /^window restore\n/)
+  assert.match(buildInstantPlan('显示桌面'), /^key win\+d\nsay 已显示桌面。\ndone$/)
+  assert.match(buildInstantPlan('最小化所有窗口'), /^key win\+d\n/)
+
+  // 鼠标到屏幕指定位置
+  assert.match(buildInstantPlan('把鼠标移到屏幕正中央'), /^move 500 500\n/)
+  assert.match(buildInstantPlan('移动鼠标到屏幕中心'), /^move 500 500\n/)
+  assert.match(buildInstantPlan('请把鼠标放到屏幕右上角'), /^move 980 20\n/)
+  assert.match(buildInstantPlan('移到屏幕左下'), /^move 20 980\n/)
+  assert.match(buildInstantPlan('鼠标移到屏幕中间'), /^move 500 500\n/)
+
+  // 纯寒暄直接回复，不调用模型
+  assert.match(buildInstantPlan('你好'), /^say 我在。想让我做什么？\ndone$/)
+  assert.match(buildInstantPlan('谢谢！'), /^say 不客气。\ndone$/)
+  assert.match(buildInstantPlan('你是谁'), /^say 我是 Skydive Flow/)
+
+  // 不确定 / 否定 / 复合指令 → 交回模型
+  assert.equal(buildInstantPlan('打开记事本'), null)
+  assert.equal(buildInstantPlan('不要最小化'), null)
+  assert.equal(buildInstantPlan('把窗口最小化然后关闭'), null)
+  assert.equal(buildInstantPlan('把鼠标移到屏幕中央并点击'), null)
+  assert.equal(buildInstantPlan('把鼠标移到屏幕中央，然后说到了'), null)
+  assert.equal(buildInstantPlan('把当前窗口最小化后把鼠标移到右上角'), null)
+  assert.equal(buildInstantPlan('帮我看看这个窗口最小化了没'), null)
+  assert.equal(buildInstantPlan(''), null)
+  assert.equal(buildInstantPlan(null), null)
+})
+
+test('window action flows through the engine to the actuator (instant plan path)', async () => {
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide() {
+      const plan = buildInstantPlan('把当前页面最小化。')
+      assert.ok(plan)
+      yield plan
+    },
+  })
+  await flow.submitText('把当前页面最小化。')
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 1)
+  assert.deepEqual(actuator.calls[0], { kind: 'window', op: 'minimize' })
+  assert.equal(flow.reply, '已最小化当前窗口。')
+  assert.equal(flow.state, 'idle')
+})
+
+test('instant app launch: query extraction, local shortcut matching, and launch DSL parsing', () => {
+  assert.equal(extractAppLaunchQuery('打开微信'), '微信')
+  assert.equal(extractAppLaunchQuery('帮我打开记事本吧'), '记事本')
+  assert.equal(extractAppLaunchQuery('开一下计算器'), '计算器')
+  assert.equal(extractAppLaunchQuery('启动记事本'), '记事本')
+  assert.equal(extractAppLaunchQuery('打开微信并输入你好'), null) // compound -> model
+  assert.equal(extractAppLaunchQuery('不要打开微信'), null)
+  assert.equal(extractAppLaunchQuery('你好'), null)
+  assert.equal(extractAppLaunchQuery('打开'), null)
+
+  const items = [
+    { name: '微信', path: 'C:\\Start\\微信.lnk' },
+    { name: '记事本', path: 'C:\\Start\\记事本.lnk' },
+    { name: 'Microsoft Edge', path: 'C:\\Start\\Edge.lnk' },
+    { name: '计算器', path: 'C:\\Start\\计算器.lnk' },
+  ]
+  assert.equal(pickAppShortcut(items, '微信').path, 'C:\\Start\\微信.lnk')
+  assert.equal(pickAppShortcut(items, '记事本').path, 'C:\\Start\\记事本.lnk')
+  assert.equal(pickAppShortcut(items, '浏览器').path, 'C:\\Start\\Edge.lnk')
+  assert.equal(pickAppShortcut(items, 'edge').path, 'C:\\Start\\Edge.lnk')
+  assert.equal(pickAppShortcut(items, '画图'), null) // not in local index -> falls back to the model
+  assert.equal(pickAppShortcut([], '微信'), null)
+  // 中文泛化词不做“包含”匹配，避免误选无关应用
+  assert.equal(pickAppShortcut([{ name: '东方财富终端', path: 'x.lnk' }], '终端'), null)
+  assert.equal(pickAppShortcut([{ name: 'Reset Spyder Settings', path: 'x.lnk' }], '设置'), null)
+  // 内置系统工具（商店应用没有 .lnk 时的兜底）
+  const builtin = [
+    { name: '记事本', path: 'C:\\Windows\\System32\\notepad.exe' },
+    { name: 'Microsoft Edge', path: 'C:\\Start\\Edge.lnk' },
+    { name: 'Visual Studio Code', path: 'C:\\Start\\Code.lnk' },
+  ]
+  assert.equal(pickAppShortcut(builtin, '记事本').path, 'C:\\Windows\\System32\\notepad.exe')
+  assert.equal(pickAppShortcut(builtin, '浏览器').path, 'C:\\Start\\Edge.lnk')
+  assert.equal(pickAppShortcut(builtin, 'code').path, 'C:\\Start\\Code.lnk') // ASCII loose match only
+  const b64 = Buffer.from('C:\\Start\\微信.lnk', 'utf8').toString('base64url')
+  assert.deepEqual(parseActionLine('launch ' + b64), { kind: 'launch', path: 'C:\\Start\\微信.lnk' })
+  assert.equal(parseActionLine('launch'), null)
+})
+
+test('instantHint skips the pre-decision frame capture for local instant commands', async () => {
+  const actuator = fakeActuator()
+  let frames = 0
+  const flow = new SkydiveFlow({
+    actuator,
+    instantHint: (t) => t === '把鼠标移到屏幕正中央',
+    frameProvider: async () => { frames++; return { jpeg: 'f', width: 10, height: 10, ts: 1 } },
+    async *decide() { yield buildInstantPlan('把鼠标移到屏幕正中央') },
+  })
+  await flow.submitText('把鼠标移到屏幕正中央')
+  await flow.whenIdle()
+  assert.equal(frames, 0, 'no screenshot for instant commands')
+  assert.equal(actuator.calls.length, 1)
+  assert.deepEqual(actuator.calls[0], { kind: 'move', x: 500, y: 500 })
+  assert.equal(flow.reply, '已移动到屏幕中央。')
+
+  let frames2 = 0
+  const flow2 = new SkydiveFlow({
+    actuator: fakeActuator(),
+    instantHint: () => false,
+    frameProvider: async () => { frames2++; return { jpeg: 'f', width: 10, height: 10, ts: 1 } },
+    async *decide() { yield 'done\n' },
+  })
+  await flow2.submitText('普通任务')
+  await flow2.whenIdle()
+  assert.equal(frames2, 1, 'model path still captures a frame')
 })

@@ -291,3 +291,22 @@ node --test plugin/test/engine.test.mjs
 
 `click x y` / `click right x y` / `click double x y` / `move x y` / `type 文本` / `key ctrl+c` /
 `scroll dx dy` / `wait ms` / `say 文本` / `confirm 文本` / `done [文本]`；坐标 0..1000 归一化。
+
+## M3 后续：速度优化（2026-12-29，对照公开插件 dsh-skydive-win）
+
+- 调研结论（仅读 npm 源码包，不重新安装）：公开插件的“快”主要来自本地即时通道（`instant.mjs`：常用口语命令直接执行、
+  开始菜单/桌面快捷方式索引、应用使用记忆）、常驻原生辅助进程（窗口/前台切换 8–186×）、常驻 agent-desktop MCP 会话、
+  回合后预热子进程（把约 8 秒冷启动挪进用户思考时间）、chat/action 意图前置分流、SenseVoice 本地流式识别 + 云端校正 + 2.5 秒本地兜底；
+  其 README 也明确模型往返本身不会被缓存加速。详见 `../docs/SPEED.md`。
+- 我们新增：
+  - `window minimize|maximize|restore` / `launch <base64url .lnk>` 动作；sidecar Win32 `GetForegroundWindow/ShowWindow`、
+    `Process.Start`（launch 只接受 .lnk 或 System32 白名单工具 exe）。
+  - `buildInstantPlan`（窗口控制、显示桌面、鼠标锚点、寒暄）、`extractAppLaunchQuery` + `pickAppShortcut`
+    （开始菜单/桌面/内置系统工具；精确/前缀优先，中文泛化词不做包含匹配，仅 ASCII 查询做包含兜底）。
+  - Host 本地索引：后台异步预热 + stale-while-revalidate（5 分钟 TTL）；`instantHint` 让引擎对即时指令跳过抓屏。
+  - sidecar：SilenceMs 650→450、PartialEveryMs 600→400、PartialMinMs 450→300；Host 默认 partialStableMs 300、
+    partialCommitMinIntervalMs 700、earlyMinChars 10。
+  - 时延：`metric` 事件（prepare / ttft(instant|model) / instant / act），`status` 显示最近一次触发→首 token→首动作→完成。
+- 实测（本机单次样本）：即时寒暄 0ms 首 token / 121ms 完成；即时移鼠标到中央 0ms / 82ms / 137ms；
+  “打开记事本”即时启动 0ms / 4ms / 251ms；模型聊天 1405ms 首 token（准备 63ms）；模型+截图 1315ms 首 token（准备 40ms）。
+- 单测增至 **30 项**（引擎 25 + Client 渲染 5）。
