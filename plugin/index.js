@@ -1101,6 +1101,49 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
         },
       }), 'skydive-flow tool probe')
       ctx.effect(() => registerTool({
+        name: 'skydive_flow_overlay',
+        description: '在屏幕上画/清除指导标注（全屏置顶、鼠标穿透、不移动鼠标、不点击）。op=point|circle|arrow|label|clear；坐标 0..1000；circle 传 x2/y2 画椭圆框；arrow 需要 x2/y2；text 可选（label 必填）。用于教学/演示：把要点的位置圈出来、打标签或画箭头。',
+        parameters: {
+          type: 'object',
+          properties: {
+            op: { type: 'string', enum: ['point', 'circle', 'arrow', 'label', 'clear'] },
+            x: { type: 'number', description: '0..1000 归一化横坐标' },
+            y: { type: 'number', description: '0..1000 归一化纵坐标' },
+            x2: { type: 'number', description: 'circle（椭圆框）或 arrow 的终点 x' },
+            y2: { type: 'number', description: 'circle（椭圆框）或 arrow 的终点 y' },
+            text: { type: 'string', description: '可选文字气泡（label 必填）' },
+          },
+          required: ['op'],
+        },
+        output: toolOut,
+        async execute(args = {}) {
+          try {
+            const op = String(args.op || '').toLowerCase()
+            if (!bridge.running) return { ok: false, note: '桌面伴侣未运行' }
+            if (!['point', 'circle', 'arrow', 'label', 'clear'].includes(op)) return { ok: false, note: '不支持的 op：' + op }
+            const action = { kind: 'overlay', op }
+            if (op !== 'clear') {
+              const x = Number(args.x), y = Number(args.y)
+              if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) return { ok: false, note: 'x/y 需要是 0..1000 的数字' }
+              action.x = x; action.y = y
+              if (args.x2 != null && args.y2 != null) {
+                const x2 = Number(args.x2), y2 = Number(args.y2)
+                if (!Number.isFinite(x2) || !Number.isFinite(y2) || x2 < 0 || x2 > 1000 || y2 < 0 || y2 > 1000) return { ok: false, note: 'x2/y2 需要是 0..1000 的数字' }
+                if (op === 'circle' || op === 'arrow') { action.x2 = x2; action.y2 = y2 }
+              }
+              const text = args.text != null ? String(args.text).trim().slice(0, 120) : ''
+              if (op === 'label' && !text) return { ok: false, note: 'label 需要 text' }
+              if (text) action.text = text
+              if (op === 'arrow' && (action.x2 == null || action.y2 == null)) return { ok: false, note: 'arrow 需要 x2/y2' }
+            }
+            await bridge.request('action', { action }, { timeoutMs: 5000 })
+            return { ok: true, note: op === 'clear' ? '已清除屏幕标注' : '已在屏幕上标注' }
+          } catch (err) {
+            return { ok: false, note: '标注失败：' + clampModelError(err) }
+          }
+        },
+      }), 'skydive-flow tool overlay')
+      ctx.effect(() => registerTool({
         name: 'skydive_flow_listen',
         description: '打开或关闭 sidecar 的持续聆听（等同于点浮窗 / 按 Ctrl+Alt+F9）；用于测试麦克风与 VAD。',
         parameters: {

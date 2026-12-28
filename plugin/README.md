@@ -373,4 +373,5 @@ node --test plugin/test/engine.test.mjs
   - 验证：`--overlay-selftest` 离屏渲染成 PNG 检查；模型实际输出 5 行 DSL 在真实桌面画出标注并截图核对（「界面标注测试」「屏幕中央」「这里」三处 + 红圈/红点），
     `clear` 后再截图确认无残留。测试时关闭了 TTS、无鼠标移动。
   - 引擎：parseActionLine 支持 overlay（0..1000 校验；label 必须有文字；arrow 必须 4 个坐标）；单测 +2（解析、经 actuator 且不触发 safety confirm）。
+  - 新增 Agent 工具 `skydive_flow_overlay`（op=point|circle|arrow|label|clear，直接画/清除，不移动鼠标不点击）；用于 DSH 内直接演示或测试。
 - 单测增至 **35 项**（引擎 30 + Client 渲染 5）。
