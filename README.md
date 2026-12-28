@@ -4,6 +4,8 @@
 
 > 灵感来自 OpenAI 的 Skydive（ChatGPT 桌面端的语音/视觉电脑操作界面），**完全独立实现，与 OpenAI 无关联、未使用其任何代码或模型**。当前处于开发中的原型阶段（2026-12-28 快照），按正版公开功能对照自评约四成，详见 [docs/PROGRESS.md](docs/PROGRESS.md)。
 
+**下载试用（给朋友）**：打开 [Releases](https://github.com/steven-jzt/skydive-flow/releases) 下载最新的 `SkydiveFlow-<版本>.zip` → 完整解压 → 双击 `install.cmd` → 按脚本提示在 DSH 里添加插件。详细步骤、安全与隐私、FAQ 见 [docs/INSTALL.md](docs/INSTALL.md)。
+
 ## 它能做什么
 
 - 单击左上角黑色浮窗（或 `Ctrl+Alt+F9`/`Fn+F9`）开始**持续聆听**：说话 → 边说边转写 → 模型流式输出动作 → 桌面立即执行 → TTS 播报回复；再点/再按一次停止。
