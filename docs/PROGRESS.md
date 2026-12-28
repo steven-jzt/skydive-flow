@@ -1,0 +1,72 @@
+# 进度快照（2026-12-28）
+
+本文件记录项目当前完成度、验证状态，以及对照正版 OpenAI Skydive 的差距评估。后续进展请更新本文件或 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
+## 1. 当前状态
+
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.1.0 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
+- 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
+- 自动化测试：**26 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 21 项 + Client 渲染 5 项。
+- 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径。
+- 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
+
+## 2. 已完成能力
+
+| 能力 | 说明 |
+|---|---|
+| 语音链路 | winmm 16k 单声道 PCM16 采集；能量 VAD；约 600ms partial；`StopContinuous` 先提交进行中的句子；`feed_wav` 回放测试 |
+| 热键/浮窗 | `Ctrl+Alt+F9` 轻点=持续聆听切换、按住 ≥350ms=按住说话；`Ctrl+Alt+F10` 急停；单击/拖动黑框；部分笔记本需 `Fn+F9` |
+| 流式 DSL | `click [right\|double] x y`、`move x y`、`type 文本`、`key ctrl+c`、`scroll dx dy`、`wait ms`、`say 文本`、`confirm 文本`、`done [文本]`、`look [备注]`（`see`/`again` 别名）；坐标 0..1000 |
+| 引擎 | 逐行流式执行、steer 转向、急停、confirm 门禁（120s 超时）、partial 提前执行（≥12 字 + 动作词，间隔 900ms）、多步 `look`（默认 4 轮）、可选完成自审（默认关，4s 超时）、`pause/resume`、越界坐标拒绝、click 的 key=value 容忍 |
+| 语音控制层 | 停止词、确认/拒绝词在 partial 阶段即生效；唤醒后说“停止/取消/停/急停/stop”急停 |
+| TTS | System.Speech（默认中文 Huihui），播报时抑制连续聆听 VAD；F9/单击可打断并保持聆听；无队列 |
+| 本地安全 | 密码框焦点 UIA `IsPassword` 拦截 `type/key`；高危词门禁（click 目标 UIA 探测 / enter·space 焦点探测 / `type` 后回车兜底）；可关闭（`safetyGate`） |
+| 设置 | DSH 胶囊内「设置」面板：tts、partialAsr、safetyGate、reflect 开关；maxVisualSteps 1–8、earlyMinChars 4–30；落盘 `~/.dsh-skydive-flow/config.json`；工具 `skydive_flow_settings` |
+| 诊断 | `skydive_flow_events/diag/probe/listen/status/models`、`skydive_flow_settings`；sidecar `diag` 命令 |
+| Agent 工具 | `skydive_flow_run/stop/status/events/confirm/resume/settings/listen/diag/probe/voice/models` |
+
+## 3. 对照正版 Skydive 的完成度（自评）
+
+依据 OpenAI 官方公开资料：[Meet Skydive（2026-12-14 发布，12-18 更新接入 Windows）](https://openai.com/zh-Hans-CN/index/meet-skydive/)、[Using Skydive on Mac and Windows](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)。**仅为功能对照，未上手实测正版。**
+
+| 维度（权重） | 正版（公开资料） | 本项目现状 | 自评 |
+|---|---|---|---|
+| 输入与实时协作（15%） | 语音/文字同会话切换；未说完即开始做；随时补充/改口；音频 token 流直接进模型 | 黑框/F9 语音 + 胶囊文字；partial 稳定后提前执行；运行中可转向；ASR 转文字再进模型 | 55% |
+| 看屏感知（15%） | 整个桌面的实时视频流，执行动作时持续观察 | 每轮决策 1 张截图；1fps 帧流仅缓存；靠 `look` 再看，默认最多 4 轮 | 35% |
+| 操控能力与精度（20%） | 自有光标点击/输入/跨应用；官方称速度是旧电脑操作 10 倍以上 | click/move/type/key/scroll（SendInput）；纯视觉归一化坐标，小按钮易偏；无拖拽/长按/悬停/元素级定位 | 45% |
+| 屏幕指导与叠加层（10%） | 指位置、圈点击点、画简单图示、批注、屏上文字回复、文字样式可调 | 无（只有黑色状态浮窗和 DSH 胶囊） | 0% |
+| 用户控制与安全（15%） | 动鼠标/打字可暂停、停手可能自动继续；Stop 按钮/双击 Esc/启动快捷键停止；发送消息、永久删除前请用户检查并停几秒；实时安全拦截 | 移动或键鼠输入自动暂停、需说“继续”/调工具恢复；F10、胶囊/浮窗急停、语音停止；confirm + 本地高危门禁 + 密码框拦截 | 60% |
+| 设置与体验（10%） | 自定义指令、动作/模型/鼠标速度档、快捷键可改、首次引导与权限向导、任务栏菜单 | 6 个设置项；快捷键固定；无速度档/自定义指令/引导 | 30% |
+| 隐私与信任（5%） | 官方称不存储、不保留画面/视频/麦克风音频 | 截图存入 DSH attachments、语音走 DSH 转写、记录留在 DSH 会话；无“不保留”承诺 | 30% |
+| 平台与分发（10%） | Mac（macOS 26+）+ Windows，官方安装/更新 | 仅 Windows + DSH Desktop 插件，手动安装，无安装器/引导/自动更新 | 30% |
+
+**加权合计约 39%**（按上表权重）。只看核心“输入→看屏→操控→可接管”闭环约 45–50%。
+
+> 说明：自己的路线图（引擎机制）完成度约 80%，与对照正版功能不是同一个口径——机制大多存在，但实时感知、叠加层指导、操控精度与产品化程度差距明显。
+
+## 4. 差距的本质
+
+1. **感知**：我们是“拍一张照片再想”，正版是“实时看着画面边看边做”。
+2. **语音**：我们是 ASR→文字→模型，正版是音频 token 流直喂模型；TTS 期间无声学插话，打断要热键/点击。
+3. **指导**：正版有一半是“教你做”（指、圈、画、标注、屏上文字），我们只做了“替你做”。
+4. **操控粒度**：纯坐标目测 vs 更成熟的定位与速度；缺拖拽等基础动作。
+5. **产品层**：设置、引导、速度档、隐私承诺、跨平台分发仍处原型阶段。
+
+## 5. 我们相对正版的亮点
+
+- 本地硬安全门禁（密码框拦截、高危词确认、“输入后回车”兜底）比依赖模型自觉更保守。
+- 透明可调：事件流、诊断工具、可关自审、可调轮数；模型跟随 DSH 里选定的任意模型，不绑定 GPT‑6；代码在自己手里。
+
+## 6. 后续优先级
+
+| 优先级 | 事项 | 说明 |
+|---|---|---|
+| P0 | 真机验收与评测基线 | 多步 `look`、接管暂停/恢复、门禁、设置面板；记录点击命中率、完成率、端到端延迟（说完→首动作）、误操作率 |
+| P0 | 屏幕叠加指导层 | `point/circle/label/clear` 指令 + sidecar 透明 WPF 画布，补上“能教也能做” |
+| P1 | 自动重新看屏 | 动作后自动取最新帧、画面变化触发继续，不依赖模型主动 `look`，提高轮次上限 |
+| P1 | 操控能力 | 先加 `drag`；再用 UIA/可访问性树做元素级定位，提高小目标命中率 |
+| P1 | 语音实时性 | 降低 ASR→首动作延迟；TTS 时开麦 + 回声抑制实现声学插话（无热键打断） |
+| P2 | 失败恢复 | 点击落空/动作无效的自动识别、重试与回滚 |
+| P2 | 体验与设置 | 速度档、自定义指令、可配置热键、首次引导、隐私说明 |
+| P2 | 工程化与分发 | Host/C# 自动化测试、事件日志落盘、安装/更新脚本、`engines.dsh` 兼容声明；Mac 支持为独立大项 |

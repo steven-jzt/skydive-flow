@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Skydive Flow (prototype)",
+    "description": "Full-duplex voice and streaming desktop actions: a native overlay sidecar plus a DSH host engine with streaming micro-actions, steer, confirm and instant stop."
+  }
+}

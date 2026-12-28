@@ -1,0 +1,552 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS } from '../engine.js'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+async function waitFor(fn, timeoutMs = 1500) {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    if (fn()) return true
+    await sleep(5)
+  }
+  throw new Error('waitFor timed out: ' + String(fn))
+}
+function fakeActuator() {
+  const calls = []
+  return {
+    calls,
+    async execute(action, { signal } = {}) {
+      calls.push(action)
+      if (signal?.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+    },
+  }
+}
+
+test('parseActionLine: DSL verbs, tolerance and rejection', () => {
+  assert.deepEqual(parseActionLine('click 100 200'), { kind: 'click', x: 100, y: 200, button: 'left', count: 1 })
+  assert.deepEqual(parseActionLine('- click right 10 20'), { kind: 'click', x: 10, y: 20, button: 'right', count: 1 })
+  assert.deepEqual(parseActionLine('`doubleclick 5 6`'), { kind: 'click', x: 5, y: 6, button: 'left', count: 2 })
+  assert.deepEqual(parseActionLine('move 1 2'), { kind: 'move', x: 1, y: 2 })
+  assert.deepEqual(parseActionLine('type 你好，world'), { kind: 'type', text: '你好，world' })
+  assert.deepEqual(parseActionLine('key Ctrl+Shift+S'), { kind: 'key', combo: ['ctrl', 'shift', 's'] })
+  assert.deepEqual(parseActionLine('scroll -3 5'), { kind: 'scroll', dx: -3, dy: 5 })
+  assert.deepEqual(parseActionLine('wait 250'), { kind: 'wait', ms: 250 })
+  assert.deepEqual(parseActionLine('say 好的'), { kind: 'say', text: '好的' })
+  assert.deepEqual(parseActionLine('confirm 要删除吗？'), { kind: 'confirm', text: '要删除吗？' })
+  assert.deepEqual(parseActionLine('done 已完成'), { kind: 'done', text: '已完成' })
+  assert.deepEqual(parseActionLine('look 点中了没'), { kind: 'look', text: '点中了没' })
+  assert.deepEqual(parseActionLine('see 再看看'), { kind: 'look', text: '再看看' })
+  assert.equal(parseActionLine(''), null)
+  assert.equal(parseActionLine('  # comment'), null)
+  assert.equal(parseActionLine('click 1'), null)
+  assert.equal(parseActionLine('click abc def'), null)
+  assert.equal(parseActionLine('click 1482 19'), null) // out of 0..1000 is rejected
+  assert.deepEqual(parseActionLine('click x=148 y=19 button=right count=2 done'), { kind: 'click', x: 148, y: 19, button: 'right', count: 2 })
+  assert.equal(parseActionLine('blah blah'), null)
+})
+
+test('StreamingActionParser: actions surface as soon as a line completes', () => {
+  const p = new StreamingActionParser()
+  assert.deepEqual(p.push('cli'), [])
+  assert.deepEqual(p.push('ck 10 20\ntyp'), [{ kind: 'click', x: 10, y: 20, button: 'left', count: 1 }])
+  assert.deepEqual(p.push('e hi\ndone'), [{ kind: 'type', text: 'hi' }])
+  assert.deepEqual(p.flush(), [{ kind: 'done', text: '' }])
+  assert.equal(p.pending(), '')
+})
+
+test('executes actions before the decider stream has finished', async () => {
+  let release
+  const gate = new Promise((r) => { release = r })
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide() {
+      yield 'click 500 500\n'
+      await gate
+      yield 'say 点好了\ndone\n'
+    },
+  })
+  const done = flow.submitText('点一下屏幕中间')
+  await waitFor(() => actuator.calls.length === 1)
+  assert.equal(flow.state, 'acting')
+  release()
+  await done
+  assert.equal(flow.state, 'idle')
+  assert.deepEqual(actuator.calls, [{ kind: 'click', x: 500, y: 500, button: 'left', count: 1 }])
+  assert.equal(flow.reply, '点好了')
+})
+
+test('steer aborts the in-flight decision and merges old goal with the correction', async () => {
+  const seen = []
+  let firstStarted = false
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide(ctx, { signal }) {
+      seen.push(ctx.text)
+      if (seen.length === 1) {
+        firstStarted = true
+        yield 'wait 60000\n'
+        return
+      }
+      yield 'click 10 10\ndone\n'
+    },
+  })
+  const first = flow.submitText('打开设置')
+  try {
+    await waitFor(() => firstStarted)
+    await waitFor(() => flow.state === 'acting')
+    const second = flow.steer('不对，改成打开浏览器')
+    await second
+    await flow.whenIdle()
+    const done = await Promise.allSettled([first, second])
+    assert.equal(done.length, 2)
+    assert.equal(seen.length, 2)
+    assert.match(seen[1], /打开设置/)
+    assert.match(seen[1], /用户补充\/纠正：不对，改成打开浏览器/)
+    assert.equal(flow.state, 'idle')
+    assert.deepEqual(actuator.calls, [{ kind: 'click', x: 10, y: 10, button: 'left', count: 1 }])
+  } finally {
+    flow.stop()
+    await flow.whenIdle()
+  }
+})
+
+test('stop cancels everything and leaves no pending work', async () => {
+  let started = false
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide(_ctx, { signal }) {
+      started = true
+      yield 'wait 60000\n'
+      while (!signal.aborted) await sleep(10)
+      // even if a bad decider keeps emitting after abort, engine must not act
+      yield 'click 1 1\n'
+    },
+  })
+  const p = flow.submitText('做一个很长的任务')
+  await waitFor(() => started)
+  flow.stop()
+  await p
+  await flow.whenIdle()
+  assert.equal(flow.state, 'idle')
+  assert.equal(actuator.calls.length, 0)
+  assert.equal(flow.snapshot().pendingConfirm, null)
+})
+
+test('confirm gates risky actions until approved (and cancels on deny)', async () => {
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { confirmTimeoutMs: 5000 },
+    async *decide() {
+      yield 'confirm 真的要删除吗？\nclick 200 300\ndone\n'
+    },
+  })
+  let confirmSeen = ''
+  const log = []
+  flow.on((ev) => log.push(ev.kind))
+  const p = flow.submitText('删除文件')
+  await waitFor(() => flow.snapshot().pendingConfirm !== null)
+  confirmSeen = flow.snapshot().pendingConfirm
+  assert.equal(flow.state, 'confirming')
+  assert.equal(actuator.calls.length, 0)
+  flow.approve(true)
+  await p
+  await flow.whenIdle()
+  assert.equal(confirmSeen, '真的要删除吗？')
+  assert.deepEqual(actuator.calls, [{ kind: 'click', x: 200, y: 300, button: 'left', count: 1 }])
+  assert.ok(log.includes('confirm') && log.includes('action') && log.includes('done'))
+
+  // deny path
+  actuator.calls.length = 0
+  const flow2 = new SkydiveFlow({
+    actuator,
+    config: { confirmTimeoutMs: 5000 },
+    async *decide() { yield 'confirm 继续？\nclick 1 1\ndone\n' },
+  })
+  const p2 = flow2.submitText('危险任务')
+  await waitFor(() => flow2.snapshot().pendingConfirm !== null)
+  flow2.approve(false)
+  await p2
+  await flow2.whenIdle()
+  assert.equal(actuator.calls.length, 0)
+  assert.equal(flow2.reply, '已取消')
+})
+
+test('partial: thresholds gate early runs, growing partials extend without restart, divergent partials replace', async () => {
+  const seen = []
+  const gates = []
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { partialStableMs: 0, minPartialChars: 4, earlyMinChars: 6, earlyActionPattern: '打开|取消' },
+    async *decide({ text }) {
+      seen.push(text)
+      let release
+      const gate = new Promise((r) => { release = r })
+      gates.push(release)
+      yield 'wait 60000\n'
+      await gate
+    },
+  })
+  const events = []
+  flow.on((e) => events.push(e.kind))
+  flow.pushPartial('打开记事本') // 5 chars < earlyMinChars 6 → ignored
+  await sleep(20)
+  assert.equal(seen.length, 0)
+  flow.pushPartial('打开记事本并输入')
+  await waitFor(() => seen.length === 1)
+  assert.equal(seen[0], '打开记事本并输入')
+  // growing partial: no restart, just remember the longer target
+  flow.pushPartial('打开记事本并输入你好')
+  await sleep(30)
+  assert.equal(seen.length, 1)
+  assert.equal(flow.goal, '打开记事本并输入你好')
+  assert.ok(events.includes('partial_extend'))
+  // divergent partial: replaces the early run without appending "用户补充"
+  flow.pushPartial('取消刚才，打开浏览器')
+  await waitFor(() => seen.length === 2)
+  assert.equal(seen[1], '取消刚才，打开浏览器')
+  assert.ok(!seen[1].includes('用户补充/纠正'))
+  // final extends the current early goal: keeps the same run, no third decision
+  const p = flow.pushFinal('取消刚才，打开浏览器啊')
+  await sleep(30)
+  assert.equal(seen.length, 2)
+  assert.equal(flow.goal, '取消刚才，打开浏览器啊')
+  flow.stop()
+  await p.catch(() => {})
+  await flow.whenIdle()
+})
+
+test('partialCommitMinIntervalMs lets changed partials commit on a pulse', async () => {
+  let now = 100000
+  const seen = []
+  const flow = new SkydiveFlow({
+    actuator: fakeActuator(),
+    now: () => now,
+    config: { partialStableMs: 350, partialCommitMinIntervalMs: 800, minPartialChars: 4 },
+    async *decide({ text }) {
+      seen.push(text)
+      yield 'wait 60000\n'
+    },
+  })
+  try {
+    flow.pushPartial('打开设置')
+    await waitFor(() => seen.length === 1)
+    flow.pushPartial('把鼠标移到右边') // divergent content, not an extension
+    await sleep(20)
+    assert.equal(seen.length, 1) // 距上次提交不足 800ms
+    now += 900
+    flow.pushPartial('把鼠标移到右边') // stable now → commits via pulse/stable
+    await waitFor(() => seen.length === 2)
+    assert.equal(seen[1], '把鼠标移到右边')
+    assert.ok(!seen[1].includes('用户补充/纠正'))
+  } finally {
+    flow.stop()
+    await flow.whenIdle()
+  }
+})
+
+test('final arriving after a completed early run is adopted without re-running (no duplicate actions)', async () => {
+  let calls = 0
+  let said = 0
+  const flow = new SkydiveFlow({
+    actuator: fakeActuator(),
+    config: { partialStableMs: 0 },
+    async *decide() { calls++; said++; yield 'say 好了\ndone\n' },
+  })
+  flow.pushPartial('把鼠标移到右边')
+  await waitFor(() => calls === 1)
+  await flow.whenIdle()
+  flow.pushPartial('把鼠标移到右边去')
+  await sleep(20)
+  assert.equal(calls, 1)
+  assert.equal(flow.goal, '把鼠标移到右边去')
+  await flow.pushFinal('把鼠标移到右边去吧')
+  await sleep(20)
+  assert.equal(calls, 1) // final adopted the finished early run
+  assert.equal(said, 1)
+  assert.equal(flow.goal, '把鼠标移到右边去吧')
+  assert.equal(flow.state, 'idle')
+})
+
+test('frameProvider result is handed to the decider', async () => {
+  let gotFrame = null
+  const flow = new SkydiveFlow({
+    actuator: fakeActuator(),
+    frameProvider: async () => ({ jpeg: 'xx', width: 1280, height: 800, ts: 123 }),
+    async *decide(ctx) { gotFrame = ctx.frame; yield 'done\n' },
+  })
+  await flow.submitText('看看屏幕')
+  assert.deepEqual(gotFrame, { jpeg: 'xx', width: 1280, height: 800, ts: 123 })
+  assert.deepEqual(flow.snapshot().frame, { width: 1280, height: 800, ts: 123 })
+})
+
+test('reflector runs once after a final run with actions, sees a fresh frame, and executes corrective DSL', async () => {
+  const actuator = fakeActuator()
+  let frames = 0
+  const reflectCalls = []
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    frameProvider: async () => ({ jpeg: 'f' + (++frames), width: 100, height: 50, ts: frames }),
+    async *decide() { yield 'click 1 2\ndone\n' },
+    reflect: async ({ frame, actions }) => { reflectCalls.push({ frame, actions }); return 'say 自审修正\nmove 3 4\ndone\n' },
+  })
+  flow.on((e) => events.push(e.kind))
+  await flow.submitText('做点事')
+  await flow.whenIdle()
+  assert.equal(reflectCalls.length, 1)
+  assert.equal(reflectCalls[0].frame.jpeg, 'f2')
+  assert.equal(actuator.calls.length, 2)
+  assert.deepEqual(actuator.calls[1], { kind: 'move', x: 3, y: 4 })
+  assert.equal(flow.reply, '自审修正')
+  assert.ok(events.includes('reflect_start') && events.includes('reflect') && events.includes('reflect_fix'))
+})
+
+test('reflector returning OK adds no actions, and early runs are not reflected', async () => {
+  const actuator = fakeActuator()
+  let calls = 0
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { partialStableMs: 0 },
+    async *decide() { yield 'move 1 1\ndone\n' },
+    reflect: async () => { calls++; return 'OK' },
+  })
+  await flow.submitText('做点事')
+  await flow.whenIdle()
+  assert.equal(calls, 1)
+  assert.equal(actuator.calls.length, 1)
+  calls = 0
+  flow.pushPartial('移动到右边')
+  await flow.whenIdle()
+  assert.equal(calls, 0)
+})
+
+test('reflector timeout skips reflection and lets the run finish', async () => {
+  const actuator = fakeActuator()
+  let aborted = false
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { reflectTimeoutMs: 60 },
+    async *decide() { yield 'move 1 1\ndone\n' },
+    reflect: (_ctx, { signal }) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { aborted = true; resolve('') }, { once: true })
+    }),
+  })
+  await flow.submitText('做点事')
+  await flow.whenIdle()
+  assert.equal(aborted, true)
+  assert.equal(flow.state, 'idle')
+  assert.equal(actuator.calls.length, 1)
+})
+
+test('multi-step visual loop: look captures a fresh frame and continues until done', async () => {
+  const actuator = fakeActuator()
+  let calls = 0
+  let frameN = 0
+  const seen = []
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { maxVisualSteps: 3 },
+    frameProvider: async () => ({ jpeg: 'f' + (++frameN), width: 100, height: 50, ts: frameN }),
+    async *decide(ctx) {
+      calls++
+      seen.push({ round: ctx.round, frame: ctx.frame && ctx.frame.jpeg, actions: ctx.actions.length, note: ctx.note })
+      if (calls === 1) yield 'click 10 20\nlook 点中了没\n'
+      else yield 'say 好了\ndone\n'
+    },
+  })
+  flow.on((e) => events.push(e.kind))
+  await flow.submitText('两步任务')
+  await flow.whenIdle()
+  assert.equal(calls, 2)
+  assert.deepEqual(seen[1], { round: 2, frame: 'f2', actions: 1, note: '点中了没' })
+  assert.equal(actuator.calls.length, 1)
+  assert.equal(flow.reply, '好了')
+  assert.ok(events.includes('observe'))
+  assert.ok(!events.includes('observe_limit'))
+  assert.equal(flow.state, 'idle')
+})
+
+test('maxVisualSteps caps look loops', async () => {
+  const actuator = fakeActuator()
+  let calls = 0
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    config: { maxVisualSteps: 2 },
+    frameProvider: async () => ({ jpeg: 'f', width: 10, height: 10, ts: 1 }),
+    async *decide() { calls++; yield 'move 1 1\nlook 继续\n' },
+  })
+  flow.on((e) => events.push(e.kind))
+  await flow.submitText('循环')
+  await flow.whenIdle()
+  assert.equal(calls, 2)
+  assert.equal(actuator.calls.length, 2)
+  assert.ok(events.includes('observe_limit'))
+  assert.equal(flow.state, 'idle')
+})
+
+test('pause (takeover) aborts the run, keeps progress, and resume continues with actions noted', async () => {
+  const actuator = fakeActuator()
+  const seen = []
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide(ctx) {
+      seen.push(ctx.text)
+      if (seen.length === 1) { yield 'move 10 20\nwait 60000\n'; return }
+      yield 'say 已完成剩余步骤\ndone\n'
+    },
+  })
+  const p = flow.submitText('打开页面并保存')
+  await waitFor(() => flow.state === 'acting' && actuator.calls.length === 1)
+  assert.equal(flow.pause('takeover'), true)
+  await p
+  assert.equal(flow.state, 'paused')
+  assert.equal(flow.snapshot().paused, true)
+  await flow.resume()
+  await flow.whenIdle()
+  assert.equal(seen.length, 2)
+  assert.match(seen[1], /打开页面并保存/)
+  assert.match(seen[1], /用户已手动接管过电脑/)
+  assert.ok(seen[1].includes('"kind":"move"'))
+  assert.equal(flow.reply, '已完成剩余步骤')
+  assert.equal(flow.state, 'idle')
+  assert.equal(flow.snapshot().paused, false)
+})
+
+test('unknown lines are ignored and decider errors surface cleanly', async () => {
+  const actuator = fakeActuator()
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide() {
+      yield 'hello world\nnot a command\nclick 2 3\n'
+    },
+  })
+  await flow.submitText('x')
+  assert.equal(actuator.calls.length, 1)
+  assert.equal(flow.state, 'idle')
+
+  const flow2 = new SkydiveFlow({
+    actuator,
+    async *decide() { throw new Error('model down') },
+  })
+  const events = []
+  flow2.on((e) => events.push(e))
+  await flow2.submitText('x')
+  await flow2.whenIdle()
+  assert.equal(flow2.error, 'model down')
+  assert.ok(events.some((e) => e.kind === 'error'))
+  assert.equal(flow2.state, 'idle')
+})
+
+test('assessRisk: matches high-risk CJK/English labels and ignores harmless or empty ones', () => {
+  assert.equal(assessRisk('删除'), '删除')
+  assert.equal(assessRisk('确认删除'), '确认删除') // the most specific (longest) match wins
+  assert.equal(assessRisk('永久删除此文件'), '永久删除')
+  assert.equal(assessRisk('立即支付 ¥99'), '立即支付')
+  assert.equal(assessRisk('发送'), '发送')
+  assert.equal(assessRisk('Send'), 'send')
+  assert.equal(assessRisk('  DELETE  '), 'delete')
+  assert.equal(assessRisk('Factory Reset'), 'factory reset')
+  assert.equal(assessRisk('最小化'), null)
+  assert.equal(assessRisk('确定'), null)
+  assert.equal(assessRisk('保存'), null)
+  assert.equal(assessRisk('Sender name'), null) // whole-word match only
+  assert.equal(assessRisk(''), null)
+  assert.equal(assessRisk(null), null)
+  assert.equal(assessRisk(undefined), null)
+  assert.ok(RISK_WORDS.includes('删除'))
+  assert.equal(looksLikeMessageInput('输入消息…'), true)
+  assert.equal(looksLikeMessageInput('Type a message'), true)
+  assert.equal(looksLikeMessageInput('搜索'), false)
+})
+
+test('safety guard turns a risky click into a confirm gate; approval lets it run marked as approved', async () => {
+  const actuator = fakeActuator()
+  const guarded = []
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    guard: async (action) => {
+      guarded.push(action)
+      if (action.kind === 'click' && action.x === 10) return { risky: true, label: '删除', text: '安全确认：即将点击「删除」。允许执行吗？' }
+      return null
+    },
+    async *decide() { yield 'click 10 20\nclick 30 40\ndone\n' },
+  })
+  flow.on((e) => events.push(e))
+  const p = flow.submitText('清理')
+  await waitFor(() => flow.state === 'confirming' && flow.snapshot().pendingConfirm)
+  assert.equal(flow.snapshot().pendingConfirm, '安全确认：即将点击「删除」。允许执行吗？')
+  assert.equal(actuator.calls.length, 0, 'risky click must not run before approval')
+  flow.approve(true)
+  await p
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 2)
+  assert.equal(actuator.calls[0].safetyApproved, true, 'approved action carries the one-shot marker')
+  assert.equal(actuator.calls[1].safetyApproved, undefined, 'non-risky action is untouched')
+  assert.equal(guarded.length, 2, 'guard consulted for every click')
+  assert.ok(events.some((e) => e.kind === 'safety_approved' && e.label === '删除'))
+  assert.equal(flow.state, 'idle')
+})
+
+test('safety guard denial cancels the risky action and the rest of the run', async () => {
+  const actuator = fakeActuator()
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    guard: async () => ({ risky: true, label: '支付', text: '安全确认：即将点击「立即支付」。' }),
+    async *decide() { yield 'click 50 60\ndone\n' },
+  })
+  flow.on((e) => events.push(e))
+  const p = flow.submitText('付款')
+  await waitFor(() => flow.state === 'confirming')
+  flow.approve(false)
+  await p
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 0)
+  assert.equal(flow.reply, '已取消')
+  assert.equal(flow.state, 'idle')
+  assert.ok(events.some((e) => e.kind === 'done' && e.cancelled === true))
+  assert.ok(!events.some((e) => e.kind === 'safety_approved'))
+})
+
+test('safety guard: non-risky actions run immediately, errors in the guard fail open, and stop aborts a pending gate', async () => {
+  const actuator = fakeActuator()
+  let mode = 'none'
+  const flow = new SkydiveFlow({
+    actuator,
+    guard: async (action) => {
+      if (mode === 'throw') throw new Error('uia unavailable')
+      if (mode === 'risky') return { risky: true, label: '删除' }
+      return null
+    },
+    async *decide() { yield 'move 5 5\nclick 6 6\ndone\n' },
+  })
+  const events = []
+  flow.on((e) => events.push(e))
+  await flow.submitText('普通操作')
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 2, 'no confirm when guard returns null')
+
+  mode = 'throw'
+  await flow.submitText('普通操作2')
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 4, 'guard failure fails open')
+  assert.ok(events.some((e) => e.kind === 'log' && /安全检测失败/.test(e.message)))
+
+  mode = 'risky'
+  const p = flow.submitText('危险操作')
+  await waitFor(() => flow.state === 'confirming')
+  assert.equal(actuator.calls.length, 4)
+  flow.stop('test')
+  await p
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 4, 'stopped while waiting for confirmation -> no action')
+  assert.equal(flow.state, 'idle')
+})

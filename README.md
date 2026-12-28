@@ -1,0 +1,90 @@
+# Skydive Flow
+
+在 [DeepSeek Harness](https://github.com/deepseek-ai)（DSH）里用**语音或文字**实时操控 Windows 桌面的实验性插件：原生置顶浮窗 sidecar + DSH Host 实时编排引擎 + DSH 界面胶囊。
+
+> 灵感来自 OpenAI 的 Skydive（ChatGPT 桌面端的语音/视觉电脑操作界面），**完全独立实现，与 OpenAI 无关联、未使用其任何代码或模型**。当前处于开发中的原型阶段（2026-12-28 快照），按正版公开功能对照自评约四成，详见 [docs/PROGRESS.md](docs/PROGRESS.md)。
+
+## 它能做什么
+
+- 单击左上角黑色浮窗（或 `Ctrl+Alt+F9`/`Fn+F9`）开始**持续聆听**：说话 → 边说边转写 → 模型流式输出动作 → 桌面立即执行 → TTS 播报回复；再点/再按一次停止。
+- **边说边做**：语音稳定到一定长度且含动作词时提前执行；执行期间可继续补充/改口（转向时保留已完成步骤）。
+- **多步任务**：模型输出 `look` 后自动重新抓取截图、携带“已执行动作 + 上一轮备注”继续决策（默认最多 4 轮，可在设置里调 1–8）。
+- **随时打断**：F10 / 胶囊「急停」/ 语音“停止、取消、停、急停”；TTS 播报中单击浮窗或按 F9 会打断播报并保持/开启聆听。
+- **用户接管**：操作期间移动鼠标（>18px）或按键/点击 → 自动暂停并交还控制；说“继续/恢复/继续任务/接着做”或调用 `skydive_flow_resume` 恢复。
+- **确认流**：模型可用 `confirm` 停下等确认；确认按钮（浮窗/胶囊）或语音“允许/确认/确认授权、拒绝/取消”均可答复。
+- **本地安全门禁**：`type/key` 前用 UIA 检查密码框焦点并拒绝；点击/回车前探测目标名称，命中高危词（删除、支付、发送…）强制走确认；刚 `type` 过文字再按回车也强制确认（覆盖 Chromium/Electron 网页内容探测不到按钮名的情况）。可在设置里关闭。
+- **设置面板**（DSH 右上角胶囊 → 设置）：语音播报、流式识别、高危操作需确认、完成后自审 4 个开关；视觉轮数上限（1–8）、提前执行最少字数（4–30）两个步进器；改动立即生效并存盘。
+- 其他：可选完成自审（默认关，4 秒超时）、坐标越界（0..1000）拒绝、`click x=.. y=.. button=.. count=..` 写法容忍。
+
+## 目录结构
+
+```
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.0）
+  index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
+  engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
+  client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
+  sidecar.js                    sidecar 子进程桥
+  cordis.patch.yml              插件声明
+  package.json / locale / icon
+  native/SkydiveOverlay.cs      原生 WinForms sidecar 源码：浮窗、热键、麦克风 VAD、TTS、键鼠注入、UIA 门禁、UIA 探测
+  native/SkydiveOverlay.exe     已构建的 sidecar（Windows x64，随仓库提供）
+  test/engine.test.mjs          引擎单测（21 项）
+  test/client.test.mjs          Client 渲染冒烟测试（5 项，不启动浏览器）
+  README.md                     详细开发日志、实测记录与已知限制
+docs/
+  ARCHITECTURE.md               架构、协议与演进记录
+  PROGRESS.md                   2026-12-28 进度快照与“对照正版 Skydive 的差距”评估
+tools/
+  build-native.ps1              重新编译 sidecar 并部署到 ~/.dsh-skydive-flow/bin
+  smoke-sidecar.mjs 等           手动冒烟/测试脚本
+```
+
+## 安装与运行（Windows）
+
+前提：Windows 10/11 x64、DSH Desktop（本机运行于 0.4.0-rc.1）、安装时需要能访问 DSH 的 desktop profile。
+
+1. 在 DSH 的插件管理里安装本地目录 `plugin/`（本机是 link 方式挂载到 desktop profile，包名 `@local/dsh-skydive-flow`），并启用。
+2. 无需另行构建 sidecar：仓库自带 `plugin/native/SkydiveOverlay.exe`；插件加载时会把它复制到 `%USERPROFILE%\.dsh-skydive-flow\bin` 并启动。
+3. DSH 页面右上角出现 **Skydive Flow** 胶囊、屏幕左上角出现黑色浮窗即装好。
+
+修改 C# 后重建（需要 .NET Framework 4.x 的 `csc.exe`；重建前先在插件管理里停用插件并结束 `SkydiveOverlay` 进程）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-native.ps1
+```
+
+## 使用
+
+- **文字**：点 DSH 右上角 Skydive Flow 胶囊 → 输入指令 → 发送（或在任意 DSH 对话里调用 `skydive_flow_run`）。
+- **语音**：单击左上角黑色浮窗，或按 `Ctrl+Alt+F9`（部分笔记本需 `Fn+F9`）。轻点 F9 切换持续聆听，按住 F9 ≥350ms 是按住说话、松开提交。`Ctrl+Alt+F10` 急停。
+- **确认/拒绝**：点浮窗或胶囊上的按钮，或说“允许/确认/确认授权”“拒绝/取消”。
+- **设置**：胶囊 → 展开卡片底部「设置」。
+- **Agent 工具**：`skydive_flow_run`、`skydive_flow_status`、`skydive_flow_events`、`skydive_flow_stop`、`skydive_flow_confirm`、`skydive_flow_resume`、`skydive_flow_settings`、`skydive_flow_listen`、`skydive_flow_diag`、`skydive_flow_probe`、`skydive_flow_models`、`skydive_flow_voice`（WAV 回放测试）。
+
+## 测试
+
+```powershell
+node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
+```
+
+当前 **26 项全部通过**（引擎 21 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本。
+
+## 已知限制（务必先读）
+
+- **真机验收不完整**：多步 `look`、接管暂停/恢复、高危词门禁、密码框拦截、设置面板主要靠单测/编译验证；真实桌面上的点击准确率、延迟、误触发尚未系统评测。
+- **感知**：每次决策只拿一张静态截图；决策/执行期间的 1fps 帧流只做缓存，靠模型主动 `look` 再看（默认最多 4 轮）；没有正版那样的实时视频流。
+- **语音**：ASR 转文字再进模型（不是音频 token 直喂）；TTS 播报期间连续聆听静音，没有无热键的声学打断；TTS 无队列。
+- **操控**：坐标由视觉模型目测 0..1000 归一化，小按钮易偏；只有 click / move / type / key / scroll / wait，**没有拖拽、长按、悬停、元素级定位**。
+- **门禁**：Chromium/Electron 网页内容里 UIA 只能读到文档级节点，点击类风险目标主要靠“输入后回车”兜底和模型主动 `confirm`。
+- **平台**：仅 Windows + DSH Desktop；无安装器/首次引导/自动更新；私有原型，未声明开源许可证。
+
+完整开发日志与实测记录见 [plugin/README.md](plugin/README.md)，架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，对照正版的功能差距与优先级见 [docs/PROGRESS.md](docs/PROGRESS.md)。
+
+## 与正版 Skydive 的关系
+
+本项目的目标参考是 OpenAI 在 ChatGPT 桌面端推出的 Skydive（语音/文字 + 实时屏幕感知的电脑操作界面）：
+
+- [Meet Skydive（OpenAI，2026-12-14）](https://openai.com/zh-Hans-CN/index/meet-skydive/)
+- [Using Skydive on Mac and Windows（OpenAI Help Center）](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows)
+
+Skydive Flow 是独立实现，不包含 OpenAI 的代码、模型或服务；相关名称仅用于说明灵感来源与对照目标。
