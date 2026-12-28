@@ -332,6 +332,38 @@ export function parseActionLine(raw) {
         return { kind: 'launch', path }
       } catch { return null }
     }
+    case 'clear':
+      return { kind: 'overlay', op: 'clear' }
+    case 'point':
+    case 'label':
+    case 'circle':
+    case 'arrow': {
+      // 屏幕叠加指导层（只显示，不点击）：
+      //   point x y [文字] / circle x y [文字] / circle x1 y1 x2 y2 [文字]（圈一个矩形区域）
+      //   arrow x1 y1 x2 y2 [文字] / label x y 文字
+      const num = '(-?\\d+(?:\\.\\d+)?)'
+      const fourRe = new RegExp('^' + num + '[\\s,]+' + num + '[\\s,]+' + num + '[\\s,]+' + num + '(?:[\\s,]+(.*))?$')
+      const twoRe = new RegExp('^' + num + '[\\s,]+' + num + '(?:[\\s,]+(.*))?$')
+      const inRange = (v) => Number.isFinite(v) && v >= 0 && v <= 1000
+      const four = fourRe.exec(rest)
+      if (four) {
+        const x = Number(four[1]), y = Number(four[2]), x2 = Number(four[3]), y2 = Number(four[4])
+        if (![x, y, x2, y2].every(inRange)) return null
+        const text = (four[5] || '').trim().slice(0, 120)
+        if (verb === 'arrow') return { kind: 'overlay', op: 'arrow', x, y, x2, y2, ...(text ? { text } : {}) }
+        if (verb === 'circle') return { kind: 'overlay', op: 'circle', x, y, x2, y2, ...(text ? { text } : {}) }
+        return null
+      }
+      const two = twoRe.exec(rest)
+      if (!two) return null
+      const x = Number(two[1]), y = Number(two[2])
+      if (!inRange(x) || !inRange(y)) return null
+      const text = (two[3] || '').trim().slice(0, 120)
+      if (verb === 'point') return { kind: 'overlay', op: 'point', x, y, ...(text ? { text } : {}) }
+      if (verb === 'label') return text ? { kind: 'overlay', op: 'label', x, y, text } : null
+      if (verb === 'circle') return { kind: 'overlay', op: 'circle', x, y, ...(text ? { text } : {}) }
+      return null
+    }
     case 'done': return { kind: 'done', text: rest }
     case 'look':
     case 'see':
@@ -893,7 +925,8 @@ export class SkydiveFlow {
       default: {
         // 本地安全门禁：宿主注入的 guard 可在动作执行前检查目标（例如 UIA 读到的按钮名称）。
         // 命中高危时强制走一次用户确认；用户允许后只在本次动作对象上附加 safetyApproved 标记。
-        if (this._guardFn) {
+        // 屏幕叠加标注（point/circle/arrow/label/clear）只是展示，不经过安全门禁
+        if (this._guardFn && action.kind !== 'overlay') {
           let verdict = null
           try {
             const aborted = new Promise((resolve) => {

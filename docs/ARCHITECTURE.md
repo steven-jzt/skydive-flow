@@ -342,3 +342,16 @@ sidecar → Host：
 - sidecar：`SilenceMs=600`、`MinSpeechMs=250`（450/200 → 减少半句与空识别）；partial 间隔/首个门槛保持 400/300ms。
 - 实测：真实语速注入“停止，停。”→ `voice_stop` + 聆听关闭、无模型调用；`listen on` 恢复 listening。
 - 单测 33 项（引擎 28 + Client 5）。
+
+## 24. 夜间推进（2026-12-29 凌晨，v0.2.0）：声学 barge-in + 屏幕叠加指导层
+
+- **barge-in**：`MicCapture` 在 `TtsMuted` 静音期间仍对帧算 RMS；`BargeDetector`（Threshold 0.055、NeedMs 200、回落 1.5× 衰减）累计超门槛 → `BargeRequested`；
+  `OverlayForm.ttsTimer`（150ms）→ `tts.Stop()` → 确保/保持 `StartContinuous` → 发 `hotkey barge_in`（Host 记日志）。检测期音频丢弃不转录；
+  停播后进入正常 VAD。设置 `bargeIn`（默认 true）经 `{"cmd":"barge_in","on":bool}` 下发；hello 与设置变更时同步；diag 含 `bargeIn/bargeRequested`；Client 新增开关。
+  反射单测覆盖回声/抢话/尖峰/衰减；真实扬声器与真人语音待验。
+- **overlay**：engine `parseActionLine` 新增 `point/circle/arrow/label/clear`（0..1000；label 需文字；arrow 需 4 坐标）→ `{kind:'overlay', op, x, y, [x2,y2], [text]}`；
+  `_runAction` 对 overlay **跳过 safety guard**；System Prompt 增补命令与指导模式规则。
+  sidecar `OverlayCanvas`（全屏 TopMost + WS_EX_TRANSPARENT/NOACTIVATE/TOOLWINDOW；TransparencyKey 品红；红圈白描边/红点/箭头/深色气泡/椭圆；最多 30 个）；
+  `HandleCommand action`：kind=overlay → `form.ApplyOverlay(action)` 不注入键鼠；其它状态类动作前 `ClearOverlay()`；`clear` / F10 / 语音停止 / 胶囊急停 / host `overlay_clear` 清空。
+  `--overlay-selftest` 离屏渲染 PNG（不建窗口）；真实模型标注实屏截图核对后由 `clear` 清除。
+- 单测 35 项（引擎 30 + Client 5）。

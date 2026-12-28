@@ -80,7 +80,7 @@ const snap = (over = {}) => ({
   state: 'idle', goal: '', reply: '', actions: [], events: [], pendingConfirm: null,
   version: '0.1.0', sidecar: { available: true, running: true }, model: { provider: 'p', model: 'm' },
   listening: false, frames: { streamed: 0, lastTs: 0 },
-  settings: { tts: true, partialAsr: true, reflect: false, safetyGate: true, maxVisualSteps: 4, earlyMinChars: 12 },
+  settings: { tts: true, partialAsr: true, reflect: false, safetyGate: true, bargeIn: true, maxVisualSteps: 4, earlyMinChars: 12 },
   ...over,
 })
 
@@ -97,7 +97,7 @@ test('closed capsule: renders the pill with state label and no card', () => {
   assert.equal(findAll(tree, (n) => n.tag === 'details').length, 0)
 })
 
-test('open capsule: settings panel has 4 toggles, 2 steppers, and current values', () => {
+test('open capsule: settings panel has 5 toggles, 2 steppers, and current values', () => {
   const React = makeReact()
   const { component } = load(React, () => snap())
   const tree = render(component, React, [snap(), true, '', false, ''])
@@ -110,11 +110,12 @@ test('open capsule: settings panel has 4 toggles, 2 steppers, and current values
   assert.match(t, /流式识别/)
   assert.match(t, /高危操作需确认/)
   assert.match(t, /完成后自审/)
+  assert.match(t, /播报时可直接说话打断/)
   assert.match(t, /视觉轮数上限/)
   assert.match(t, /提前执行最少字数/)
   const boxes = findAll(panel, (n) => n.tag === 'input' && n.props.type === 'checkbox')
-  assert.equal(boxes.length, 4)
-  assert.deepEqual(boxes.map((b) => b.props.checked), [true, true, true, false])
+  assert.equal(boxes.length, 5)
+  assert.deepEqual(boxes.map((b) => b.props.checked), [true, true, true, false, true])
   const numbers = findAll(panel, (n) => n.tag === 'span').map(text)
   assert.ok(numbers.includes('4'), 'shows maxVisualSteps current value')
   assert.ok(numbers.includes('12'), 'shows earlyMinChars current value')
@@ -163,6 +164,14 @@ test('settings controls send set-settings RPCs with boolean / clamped numeric va
   boxes[0].props.onChange({ target: { checked: false } })
   await new Promise((r) => setTimeout(r, 0))
   assert.deepEqual(calls.at(-1).payload, { set: { tts: false } })
+
+  // 4) bargeIn off
+  tree = render(component, React, [reply, true, '', false, ''])
+  panel = findAll(tree, (n) => n.tag === 'details')[0]
+  boxes = findAll(panel, (n) => n.tag === 'input' && n.props.type === 'checkbox')
+  boxes[4].props.onChange({ target: { checked: false } })
+  await new Promise((r) => setTimeout(r, 0))
+  assert.deepEqual(calls.at(-1).payload, { set: { bargeIn: false } })
 })
 
 test('stepper buttons disable at bounds (min 1 for visual steps, min 4 for early chars)', () => {
@@ -189,5 +198,5 @@ test('missing settings (old host) does not crash the panel', () => {
   const panel = findAll(tree, (n) => n.tag === 'details')[0]
   assert.ok(panel, 'settings section still renders')
   const boxes = findAll(panel, (n) => n.tag === 'input' && n.props.type === 'checkbox')
-  assert.deepEqual(boxes.map((b) => b.props.checked), [false, false, false, false])
+  assert.deepEqual(boxes.map((b) => b.props.checked), [false, false, false, false, false])
 })

@@ -748,3 +748,35 @@ test('a new instruction supersedes a pending confirmation (host stops the old ru
   assert.equal(actuator.calls.length, 0)
   assert.equal(flow.state, 'idle')
 })
+
+test('overlay guidance DSL: point/circle/arrow/label/clear parse and reject out-of-range', () => {
+  assert.deepEqual(parseActionLine('point 300 250'), { kind: 'overlay', op: 'point', x: 300, y: 250 })
+  assert.deepEqual(parseActionLine('point 300 250 点这里'), { kind: 'overlay', op: 'point', x: 300, y: 250, text: '点这里' })
+  assert.deepEqual(parseActionLine('label 500 120 第一步：打开设置'), { kind: 'overlay', op: 'label', x: 500, y: 120, text: '第一步：打开设置' })
+  assert.equal(parseActionLine('label 500 120'), null)
+  assert.deepEqual(parseActionLine('circle 500 500 开关在这里'), { kind: 'overlay', op: 'circle', x: 500, y: 500, text: '开关在这里' })
+  assert.deepEqual(parseActionLine('circle 100 100 300 200'), { kind: 'overlay', op: 'circle', x: 100, y: 100, x2: 300, y2: 200 })
+  assert.deepEqual(parseActionLine('arrow 800 200 600 400 拖到这里'), { kind: 'overlay', op: 'arrow', x: 800, y: 200, x2: 600, y2: 400, text: '拖到这里' })
+  assert.deepEqual(parseActionLine('clear'), { kind: 'overlay', op: 'clear' })
+  assert.equal(parseActionLine('point 1200 10'), null)
+  assert.equal(parseActionLine('arrow 10 20 30'), null)
+  assert.equal(parseActionLine('circle abc def'), null)
+})
+
+test('overlay actions flow through to the actuator without triggering safety confirms', async () => {
+  const actuator = fakeActuator()
+  const events = []
+  const flow = new SkydiveFlow({
+    actuator,
+    guard: async () => ({ risky: true, label: '误触发' }),
+    async *decide() { yield 'point 300 250 点这里\narrow 800 200 600 400\nsay 标出来了\ndone\n' },
+  })
+  flow.on((e) => events.push(e.kind))
+  await flow.submitText('教我怎么切换深色模式')
+  await flow.whenIdle()
+  assert.equal(actuator.calls.length, 2)
+  assert.deepEqual(actuator.calls[0], { kind: 'overlay', op: 'point', x: 300, y: 250, text: '点这里' })
+  assert.deepEqual(actuator.calls[1], { kind: 'overlay', op: 'arrow', x: 800, y: 200, x2: 600, y2: 400 })
+  assert.equal(flow.reply, '标出来了')
+  assert.ok(!events.includes('confirming'))
+})

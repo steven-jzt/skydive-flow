@@ -460,6 +460,25 @@ namespace SkydiveFlow
         }
     }
 
+    /// <summary>声学 barge-in 检测器：只在 TTS 播报期间喂入麦克风 RMS。
+    /// 用高于回声的门槛 + 短暂持续，避免被自己的播报声触发；它只负责“停播并重新开麦”，不识别内容。
+    /// 本机实测 TTS 回声峰值约 0.027（阈值 0.022），默认门槛 0.055 留了 2 倍余量。</summary>
+    public sealed class BargeDetector
+    {
+        public double Threshold = 0.055;
+        public int NeedMs = 200;
+        double scoreMs;
+        public bool Feed(double rms, int frameMs)
+        {
+            if (rms >= Threshold) scoreMs += frameMs;
+            else scoreMs = Math.Max(0, scoreMs - frameMs * 1.5); // 短暂回落不清零；持续低于门槛则衰减
+            if (scoreMs >= NeedMs) { scoreMs = 0; return true; }
+            return false;
+        }
+        public void Reset() { scoreMs = 0; }
+        public double ScoreMs { get { return scoreMs; } }
+    }
+
     sealed class MicCapture
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -492,6 +511,14 @@ namespace SkydiveFlow
         volatile bool hold;
         volatile bool injecting;
         public volatile bool TtsMuted;
+        public volatile bool BargeRequested;
+        public volatile bool BargeIn = true;
+        readonly BargeDetector barge = new BargeDetector();
+        public void SetBargeIn(bool on)
+        {
+            BargeIn = on;
+            if (!on) { BargeRequested = false; barge.Reset(); }
+        }
         readonly object gate = new object();
         MemoryStream seg = new MemoryStream();
         int speechMs, silenceMs;
@@ -700,7 +727,18 @@ namespace SkydiveFlow
                 RmsLast = rms;
                 if (rms > RmsPeak) RmsPeak = rms;
                 if (rms >= Threshold) VoicedFrames++;
-                if (TtsMuted && !hold && !injecting) return;
+                if (TtsMuted && !hold && !injecting)
+                {
+                    // 播报期间不把音频送去识别（防自己的播报被识别成指令），只用更高门槛检测用户“抢话”。
+                    // 触发后由 UI 计时器停播并开麦；这段带回声的音频直接丢弃（不转录），所以不会误执行 TTS 内容。
+                    if (BargeIn && continuous)
+                    {
+                        if (barge.Feed(rms, FrameMs)) BargeRequested = true;
+                    }
+                    else barge.Reset();
+                    return;
+                }
+                barge.Reset();
                 if (!opened && !injecting) return;
                 if (hold && !injecting) { seg.Write(buf, 0, bytes); speechMs += FrameMs; MaybeEmitPartialLocked(); return; }
                 if (!continuous && !injecting) return;
@@ -936,6 +974,186 @@ namespace SkydiveFlow
         }
     }
 
+    /// <summary>屏幕叠加指导层：全屏、置顶、鼠标穿透、不抢焦点；只画“指给用户看”的点/圈/箭头/文字气泡，不注入键鼠。
+    /// 坐标与 DSL 一致：0..1000 归一化到整个虚拟桌面；画的内容随下一次状态类动作或 clear 自动清除。</summary>
+    public sealed class OverlayCanvas : Form
+    {
+        public sealed class Mark
+        {
+            public string op = "";
+            public double x, y, x2, y2;
+            public bool hasBox;
+            public string text = "";
+        }
+        readonly List<Mark> marks = new List<Mark>();
+
+        public OverlayCanvas()
+        {
+            Text = "Skydive Flow 标注";
+            FormBorderStyle = FormBorderStyle.None;
+            TopMost = true;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Bounds = SystemInformation.VirtualScreen;
+            BackColor = Color.Magenta;
+            TransparencyKey = Color.Magenta;
+            DoubleBuffered = true;
+            TabStop = false;
+            SetStyle(ControlStyles.Selectable, false);
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x08000000 | 0x00000080 | 0x00000008 | 0x00000020; // NOACTIVATE | TOOLWINDOW | TOPMOST | TRANSPARENT(鼠标穿透)
+                return cp;
+            }
+        }
+
+        public int Count { get { lock (marks) return marks.Count; } }
+
+        public void AddAction(Dictionary<string, object> a)
+        {
+            string op = Bridge.Str(a, "op", "").ToLowerInvariant();
+            if (op == "clear") { ClearAll(); return; }
+            if (op != "point" && op != "circle" && op != "arrow" && op != "label") return;
+            var m = new Mark();
+            m.op = op;
+            m.x = Bridge.Num(a, "x", 0);
+            m.y = Bridge.Num(a, "y", 0);
+            double x2 = Bridge.Num(a, "x2", double.NaN);
+            double y2 = Bridge.Num(a, "y2", double.NaN);
+            if (!double.IsNaN(x2) && !double.IsNaN(y2)) { m.x2 = x2; m.y2 = y2; m.hasBox = true; }
+            m.text = Bridge.Str(a, "text", "").Replace("\r", " ").Replace("\n", " ");
+            if (m.text.Length > 80) m.text = m.text.Substring(0, 80);
+            if (m.x < 0 || m.x > 1000 || m.y < 0 || m.y > 1000) return;
+            if (m.hasBox && (m.x2 < 0 || m.x2 > 1000 || m.y2 < 0 || m.y2 > 1000)) { m.hasBox = false; }
+            lock (marks)
+            {
+                if (marks.Count >= 30) marks.RemoveAt(0);
+                marks.Add(m);
+            }
+            if (!Visible) Show();
+            Invalidate();
+        }
+
+        public void ClearAll()
+        {
+            lock (marks) marks.Clear();
+            Invalidate();
+            if (Visible) Hide();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            List<Mark> copy;
+            lock (marks) copy = new List<Mark>(marks);
+            if (copy.Count == 0) return;
+            DrawMarks(e.Graphics, copy, new Rectangle(0, 0, Width, Height));
+        }
+
+        static void DrawBubble(Graphics g, string text, float cx, float topY, Rectangle area, Font font, Brush bubble, Brush textBrush, Brush borderBrush, float unit)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            SizeF sz = g.MeasureString(text, font);
+            float pad = Math.Max(8f, 10f * unit);
+            float bw = sz.Width + pad * 2f, bh = sz.Height + pad * 1.4f;
+            float bx = cx - bw / 2f, by = topY;
+            if (bx < area.Left + 4f) bx = area.Left + 4f;
+            if (bx + bw > area.Right - 4f) bx = area.Right - 4f - bw;
+            if (by + bh > area.Bottom - 4f) by = area.Bottom - 4f - bh;
+            if (by < area.Top + 4f) by = area.Top + 4f;
+            g.FillRectangle(bubble, bx, by, bw, bh);
+            using (var pen = new Pen(borderBrush, Math.Max(1.5f, 2.5f * unit))) { g.DrawRectangle(pen, bx, by, bw, bh); }
+            g.DrawString(text, font, textBrush, bx + pad, by + pad * 0.65f);
+        }
+
+        /// <summary>把一组标注画到任意 Graphics 上（屏幕绘制与 --overlay-selftest 离屏渲染共用）。</summary>
+        public static void DrawMarks(Graphics g, IList<Mark> list, Rectangle area)
+        {
+            if (list == null || list.Count == 0) return;
+            float unit = Math.Max(0.5f, Math.Min(area.Width, area.Height) / 1000f);
+            Color accent = Color.FromArgb(255, 59, 48);
+            Color halo = Color.White;
+            using (var penHalo = new Pen(halo, Math.Max(5f, 8f * unit)))
+            using (var penAccent = new Pen(accent, Math.Max(2.5f, 4f * unit)))
+            using (var brushAccent = new SolidBrush(accent))
+            using (var brushHalo = new SolidBrush(halo))
+            using (var font = new Font("Microsoft YaHei UI", Math.Max(14f, 21f * unit), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var brushBubble = new SolidBrush(Color.FromArgb(255, 22, 26, 36)))
+            using (var brushText = new SolidBrush(Color.White))
+            using (var brushYellow = new SolidBrush(Color.FromArgb(255, 255, 196, 0)))
+            {
+                g.SmoothingMode = SmoothingMode.None;
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                foreach (Mark m in list)
+                {
+                    float px = area.Left + (float)(m.x / 1000.0 * area.Width);
+                    float py = area.Top + (float)(m.y / 1000.0 * area.Height);
+                    if (m.op == "point")
+                    {
+                        float r = Math.Max(18f, 34f * unit);
+                        g.DrawEllipse(penHalo, px - r, py - r, r * 2f, r * 2f);
+                        g.DrawEllipse(penAccent, px - r, py - r, r * 2f, r * 2f);
+                        float d = Math.Max(4f, 7f * unit);
+                        g.FillEllipse(brushHalo, px - d, py - d, d * 2f, d * 2f);
+                        float d2 = Math.Max(2f, 3.5f * unit);
+                        g.FillEllipse(brushAccent, px - d2, py - d2, d2 * 2f, d2 * 2f);
+                        DrawBubble(g, m.text, px, py + r + 10f * unit, area, font, brushBubble, brushText, brushYellow, unit);
+                    }
+                    else if (m.op == "circle")
+                    {
+                        if (m.hasBox)
+                        {
+                            float qx = area.Left + (float)(m.x2 / 1000.0 * area.Width);
+                            float qy = area.Top + (float)(m.y2 / 1000.0 * area.Height);
+                            float rx = Math.Min(px, qx), ry = Math.Min(py, qy);
+                            float rw = Math.Abs(qx - px), rh = Math.Abs(qy - py);
+                            if (rw < 16f) { rw = 16f; rx = px - 8f; }
+                            if (rh < 16f) { rh = 16f; ry = py - 8f; }
+                            g.DrawEllipse(penHalo, rx, ry, rw, rh);
+                            g.DrawEllipse(penAccent, rx, ry, rw, rh);
+                            DrawBubble(g, m.text, rx + rw / 2f, ry + rh + 10f * unit, area, font, brushBubble, brushText, brushYellow, unit);
+                        }
+                        else
+                        {
+                            float r = Math.Max(40f, 70f * unit);
+                            g.DrawEllipse(penHalo, px - r, py - r, r * 2f, r * 2f);
+                            g.DrawEllipse(penAccent, px - r, py - r, r * 2f, r * 2f);
+                            DrawBubble(g, m.text, px, py + r + 10f * unit, area, font, brushBubble, brushText, brushYellow, unit);
+                        }
+                    }
+                    else if (m.op == "arrow")
+                    {
+                        float qx = area.Left + (float)(m.x2 / 1000.0 * area.Width);
+                        float qy = area.Top + (float)(m.y2 / 1000.0 * area.Height);
+                        float dx = qx - px, dy = qy - py;
+                        float len = (float)Math.Sqrt(dx * dx + dy * dy);
+                        if (len < 2f) continue;
+                        float ux = dx / len, uy = dy / len;
+                        float hl = Math.Max(14f, 26f * unit), hw = hl * 0.55f;
+                        float bx = qx - ux * hl, by = qy - uy * hl;
+                        float nx = -uy, ny = ux;
+                        g.DrawLine(penHalo, px, py, bx, by);
+                        g.DrawLine(penAccent, px, py, bx, by);
+                        PointF[] bigTri = { new PointF(qx + ux * hl * 0.25f, qy + uy * hl * 0.25f), new PointF(bx + nx * hw * 1.5f - ux * hl * 0.2f, by + ny * hw * 1.5f - uy * hl * 0.2f), new PointF(bx - nx * hw * 1.5f - ux * hl * 0.2f, by - ny * hw * 1.5f - uy * hl * 0.2f) };
+                        g.FillPolygon(brushHalo, bigTri);
+                        PointF[] tri = { new PointF(qx, qy), new PointF(bx + nx * hw, by + ny * hw), new PointF(bx - nx * hw, by - ny * hw) };
+                        g.FillPolygon(brushAccent, tri);
+                        DrawBubble(g, m.text, px + dx * 0.5f, py + dy * 0.5f, area, font, brushBubble, brushText, brushYellow, unit);
+                    }
+                    else if (m.op == "label")
+                    {
+                        DrawBubble(g, m.text, px, py, area, font, brushBubble, brushText, brushYellow, unit);
+                    }
+                }
+            }
+        }
+    }
+
     sealed class OverlayForm : Form
     {
         const int WM_HOTKEY = 0x0312;
@@ -949,6 +1167,7 @@ namespace SkydiveFlow
         readonly System.Windows.Forms.Timer ttsTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer takeoverTimer = new System.Windows.Forms.Timer();
         readonly TtsSpeaker tts = new TtsSpeaker();
+        OverlayCanvas canvas;
         bool takeoverSent = false;
         int lastSyntheticTick = 0;
         int lastCursorX = 0, lastCursorY = 0;
@@ -1040,7 +1259,23 @@ namespace SkydiveFlow
                 });
             };
             ttsTimer.Interval = 150;
-            ttsTimer.Tick += delegate { mic.TtsMuted = tts.Speaking; };
+            ttsTimer.Tick += delegate
+            {
+                if (mic.BargeRequested)
+                {
+                    // 用户抢话：停播 → 立刻恢复/保持聆听 → 通知 Host；之后麦克风帧进入正常 VAD/识别
+                    mic.BargeRequested = false;
+                    try { tts.Stop(); } catch { }
+                    if (!mic.Continuous)
+                    {
+                        mic.StartContinuous();
+                        Bridge.EmitRaw("{\"type\":\"hotkey\",\"name\":\"click_toggle\",\"on\":true}");
+                    }
+                    Bridge.EmitRaw("{\"type\":\"hotkey\",\"name\":\"barge_in\"}");
+                    UpdateStatusText();
+                }
+                mic.TtsMuted = tts.Speaking;
+            };
             ttsTimer.Start();
             takeoverTimer.Interval = 150;
             takeoverTimer.Tick += delegate
@@ -1188,6 +1423,7 @@ namespace SkydiveFlow
                 else if (id == 2)
                 {
                     tts.Stop();
+                    if (canvas != null) canvas.ClearAll();
                     mic.EndHold();
                     mic.StopContinuous();
                     Bridge.EmitRaw("{\"type\":\"hotkey\",\"name\":\"stop\"}");
@@ -1231,6 +1467,16 @@ namespace SkydiveFlow
             Bridge.EmitRaw("{\"type\":\"hotkey\",\"name\":\"click_toggle\",\"on\":true}");
             UpdateStatusText();
         }
+
+        public void SetBargeIn(bool on) { mic.SetBargeIn(on); }
+
+        public void ApplyOverlay(Dictionary<string, object> a)
+        {
+            if (canvas == null) canvas = new OverlayCanvas();
+            canvas.AddAction(a);
+        }
+
+        public void ClearOverlay() { if (canvas != null) canvas.ClearAll(); }
 
         public void StopListening()
         {
@@ -1277,7 +1523,9 @@ namespace SkydiveFlow
                 + ",\"segments\":" + mic.Segments
                 + ",\"partials\":" + mic.Partials
                 + ",\"ttsSpeaking\":" + (tts.Speaking ? "true" : "false")
-                + ",\"ttsVoice\":\"" + Bridge.Esc(tts.VoiceName) + "\"}";
+                + ",\"ttsVoice\":\"" + Bridge.Esc(tts.VoiceName) + "\""
+                + ",\"bargeIn\":" + (mic.BargeIn ? "true" : "false")
+                + ",\"bargeRequested\":" + (mic.BargeRequested ? "true" : "false") + "}";
         }
 
         void UpdateStatusText()
@@ -1429,6 +1677,30 @@ namespace SkydiveFlow
                 catch (Exception ex) { Bridge.EmitError("tts-selftest failed: " + ex.Message); }
                 return;
             }
+            if (Array.IndexOf(args, "--overlay-selftest") >= 0)
+            {
+                // 离屏渲染一组合成标注成 PNG：不建窗口、不出声、不动鼠标，用于验证指导层的绘制效果
+                try
+                {
+                    string p = Path.Combine(Path.GetTempPath(), "skydive-overlay-selftest.png");
+                    var list = new List<OverlayCanvas.Mark>();
+                    list.Add(new OverlayCanvas.Mark { op = "label", x = 500, y = 90, text = "第一步：打开 设置 → 外观 → 深色模式" });
+                    list.Add(new OverlayCanvas.Mark { op = "point", x = 280, y = 330, text = "点这里" });
+                    list.Add(new OverlayCanvas.Mark { op = "circle", x = 500, y = 500, text = "要点的开关在这里" });
+                    list.Add(new OverlayCanvas.Mark { op = "arrow", x = 740, y = 220, x2 = 610, y2 = 390, text = "拖到右边" });
+                    list.Add(new OverlayCanvas.Mark { op = "circle", x = 660, y = 600, x2 = 840, y2 = 690, hasBox = true });
+                    using (var bmp = new Bitmap(1280, 800, PixelFormat.Format24bppRgb))
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.Clear(Color.FromArgb(245, 245, 245));
+                        OverlayCanvas.DrawMarks(g, list, new Rectangle(0, 0, 1280, 800));
+                        bmp.Save(p, ImageFormat.Png);
+                    }
+                    Bridge.EmitRaw("{\"type\":\"log\",\"message\":\"overlay-selftest ok " + Bridge.Esc(p) + "\"}");
+                }
+                catch (Exception ex) { Bridge.EmitError("overlay-selftest failed: " + ex.Message); }
+                return;
+            }
             if (selfTest) { EmitHello(); return; }
 
             Application.EnableVisualStyles();
@@ -1482,6 +1754,17 @@ namespace SkydiveFlow
                 }
                 return;
             }
+            if (cmd == "barge_in")
+            {
+                bool on = Bridge.Bool(d, "on");
+                form.Invoke(new Action(delegate { form.SetBargeIn(on); }));
+                return;
+            }
+            if (cmd == "overlay_clear")
+            {
+                form.Invoke(new Action(delegate { form.ClearOverlay(); }));
+                return;
+            }
             if (cmd == "capture_frame")
             {
                 ThreadPool.QueueUserWorkItem(delegate
@@ -1509,9 +1792,21 @@ namespace SkydiveFlow
                 {
                     try
                     {
-                        Actions.Execute(action);
-                        form.NoteSyntheticAction();
-                        Bridge.EmitRaw("{\"type\":\"result\",\"id\":\"" + Bridge.Esc(id) + "\",\"ok\":true}");
+                        string kind = Bridge.Str(action, "kind");
+                        if (kind == "overlay")
+                        {
+                            // 演示/指导标注：只画到屏幕叠加层，不注入键鼠、不算合成输入
+                            form.ApplyOverlay(action);
+                            Bridge.EmitRaw("{\"type\":\"result\",\"id\":\"" + Bridge.Esc(id) + "\",\"ok\":true}");
+                        }
+                        else
+                        {
+                            // 真正要操作界面了：先清掉旧的标注，免得过时的圈/箭头误导
+                            if (kind == "click" || kind == "type" || kind == "key" || kind == "scroll" || kind == "window" || kind == "launch") form.ClearOverlay();
+                            Actions.Execute(action);
+                            form.NoteSyntheticAction();
+                            Bridge.EmitRaw("{\"type\":\"result\",\"id\":\"" + Bridge.Esc(id) + "\",\"ok\":true}");
+                        }
                     }
                     catch (Exception ex)
                     {

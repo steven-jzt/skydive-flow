@@ -351,3 +351,26 @@ node --test plugin/test/engine.test.mjs
 - 实测停止流程：合成“停止，停。”按真实语速送入 → 识别 `停止。` / `停。` → `voice_stop` → `hotkey click_toggle off`
   （无模型调用、无 `final_ignored` 复发），随后 `listen on` 成功恢复 `listening=true`。
 - 单测增至 **33 项**（引擎 28 + Client 渲染 5）。
+
+## 夜间推进（2026-12-29 凌晨，v0.2.0）：声学 barge-in + 屏幕叠加指导层
+
+- **声学 barge-in（播报时直接说话打断）**
+  - `MicCapture` 在 TTS 播报静音期间仍算 RMS：新增 `SkydiveFlow.BargeDetector`（门槛 0.055、需累计 200ms、短暂回落按 1.5× 衰减），
+    高于门槛持续约 0.2s → `BargeRequested`；150ms 的 tts 计时器检测到后 `tts.Stop()` → 保持/恢复持续聆听 → 发 hotkey `barge_in`。
+  - 检测期间的音频**丢弃、不送识别**（不转录 TTS 内容，不会把自己的播报当指令）；停播后的下一帧才进入正常 VAD，
+    所以用户抢话的开头可能丢约 0.2–0.4s——无回声消除下的安全折中。
+  - 实测回声：开麦连续聆听、TTS 播报 2–3 秒期间 78 帧中仅 1 帧过 0.022、`rmsPeak=0.0272` → 门槛 0.055 留了 2 倍以上余量。
+    反射单测：回声 0.027×50 帧不触发；0.10×2 帧触发；单帧 0.08 尖峰+安静不触发；0.06×3 帧触发；0.06/0.02 交替不触发。
+  - 新设置 `bargeIn`（默认 true）；Host 在 sidecar hello 与设置变更时下发 `{"cmd":"barge_in","on":...}`；diag 显示开关；Client 设置面板新增「播报时可直接说话打断」。
+  - **未在真实扬声器 + 真人语音下验证**（用户在休息，不能外放）：下次实测后再调门槛/时长；若回声自触发可在设置里关。
+- **屏幕叠加指导层**
+  - DSL 新增：`point x y [说明]`、`circle x y [说明]` / `circle x1 y1 x2 y2 [说明]`、`arrow x1 y1 x2 y2 [说明]`、`label x y 文本`、`clear`。
+  - sidecar 新增 `OverlayCanvas`（全屏置顶、`WS_EX_TRANSPARENT` 鼠标穿透、`WS_EX_NOACTIVATE` 不抢焦点、TransparencyKey 透明）；
+    红圈 + 白描边 + 中心红点；深色文字气泡（微软雅黑粗体、白字、黄边）；箭头带箭头头部；椭圆可圈矩形区域；最多 30 个标注。
+  - Host：actuator 把 overlay 动作交给 sidecar；安全门禁**不检查 overlay**（纯展示）；System Prompt 增加命令说明与指导模式规则
+    （“教我/在哪里/指给我看”→只用标注 + 一句 say，不替点；新讲解先 clear；说“清除标注”输出 clear）。
+  - 自动清除：执行 click/type/key/scroll/window/launch 等真实操作前清掉旧标注；`clear`、F10、语音“停止”、胶囊急停也清。
+  - 验证：`--overlay-selftest` 离屏渲染成 PNG 检查；模型实际输出 5 行 DSL 在真实桌面画出标注并截图核对（「界面标注测试」「屏幕中央」「这里」三处 + 红圈/红点），
+    `clear` 后再截图确认无残留。测试时关闭了 TTS、无鼠标移动。
+  - 引擎：parseActionLine 支持 overlay（0..1000 校验；label 必须有文字；arrow 必须 4 个坐标）；单测 +2（解析、经 actuator 且不触发 safety confirm）。
+- 单测增至 **35 项**（引擎 30 + Client 渲染 5）。

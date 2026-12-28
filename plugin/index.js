@@ -34,6 +34,11 @@ const SYSTEM_PROMPT = [
   '  confirm 文本        高危动作前停下等待用户确认',
   '  done                任务结束',
   '  look 备注           需要再看动作后的新画面：自动重新截图并继续同一任务（多步任务用）',
+  '  point x y [说明]    在屏幕 (x,y) 画圈点标注（可带一行说明气泡）——指出位置、教用户时用',
+  '  circle x y [说明]   圈出某点；circle x1 y1 x2 y2 [说明] 圈出一个矩形区域',
+  '  arrow x1 y1 x2 y2 [说明]  画箭头，从 (x1,y1) 指向 (x2,y2)',
+  '  label x y 文本      在屏幕 (x,y) 显示文字批注气泡',
+  '  clear               清除屏幕上的所有标注',
   '规则：',
   '1. 只有用户明确要求操作电脑（移动/点击/输入/打开等）时才执行 click/type/key 等动作。若用户只是闲聊、抱怨、评价、提问或测试你的反应，不要操作桌面（不要 guess / 不要试探性点击），只用 say 简短回答（≤20 字）然后 done。完成后必须输出 done。',
   '2. 删除、发送消息、付款、安装、修改系统设置等高危动作前必须先 confirm。',
@@ -45,6 +50,8 @@ const SYSTEM_PROMPT = [
   '8. 除非用户明确要求在某处输入具体文字，否则绝对不要用 type/key 往任何输入框里打你自己的回复、解释或元话语（不要把 say 的内容再 type 一遍，也不要在用户没要求时点输入框/Ctrl+A）。',
   '9. say 尽量不超过 20 字，直接、口语化；不要复述用户的话，不要自述“我马上/我先记下/我再看看/抱歉刚才”等过程性话术。',
   '10. 拿不准用户是不是在要求操作电脑时，按对话处理（只 say）；不要为了试探而执行任何桌面动作。',
+  '11. “怎么做/在哪里/教我/演示给我看”这类请求是指导模式：只用 point/circle/arrow/label 在屏幕上把要点的位置标出来（坐标 0..1000），再 say 一句简短说明，然后 done；不要替用户点击或输入（除非用户明确说“你帮我做”）。开始一段新讲解时先输出 clear。用户说“清除标注”时输出 clear。',
+  '12. point/circle/arrow/label/clear 只是屏幕叠加标注：不会移动鼠标、不会点击、不需要 confirm；不要用它们假装已经执行了操作。',
 ].join('\n')
 
 function clampModelError(err) { return String(err?.message ?? err) }
@@ -55,7 +62,7 @@ export function apply(ctx, config = {}) {
   }
   const settingsDir = join(homedir(), '.dsh-skydive-flow')
   const settingsFile = join(settingsDir, 'config.json')
-const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
+const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
     'language', 'asrProvider', 'reasoningEffort', 'reflectReasoningEffort', 'visionModel', 'visionProvider', 'maxActionsPerRun', 'partialCommitMinIntervalMs']
   let savedSettings = {}
   try {
@@ -648,6 +655,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     if (bridge.running) {
       bridge.send({ cmd: 'speak_stop' })
       bridge.send({ cmd: 'listen', on: false })
+      bridge.send({ cmd: 'overlay_clear' })
     }
     listenOn = false
     sendUi({ state: 'idle' })
@@ -799,6 +807,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       case 'hello':
         log('sidecar ready', JSON.stringify(msg.screen || {}))
         pushEvent({ kind: 'sidecar_ready', screen: msg.screen || null })
+        try { bridge.send({ cmd: 'barge_in', on: config.bargeIn !== false }) } catch { /* ignore */ }
         break
       case 'audio':
         lastFinalUtt = Math.max(lastFinalUtt, Number(msg.utt ?? 0) || 0)
@@ -864,6 +873,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       else if (k === 'tts') cur[k] = config.tts !== false
       else if (k === 'partialAsr') cur[k] = config.partialAsr !== false
       else if (k === 'safetyGate') cur[k] = config.safetyGate !== false
+      else if (k === 'bargeIn') cur[k] = config.bargeIn !== false
       else if (config[k] !== undefined) cur[k] = config[k]
     }
     return cur
@@ -875,7 +885,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       let val = raw
       if (['reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'maxActionsPerRun', 'partialCommitMinIntervalMs'].includes(k)) val = Number(raw)
       // 布尔键容忍 "false"/0 这类传参，避免字符串 "false" 被 Boolean() 当成 true
-      if (['tts', 'partialAsr', 'reflect', 'safetyGate'].includes(k)) val = !(raw === false || raw === 0 || raw === 'false' || raw === '0' || raw === '')
+      if (['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn'].includes(k)) val = !(raw === false || raw === 0 || raw === 'false' || raw === '0' || raw === '')
       if (typeof val === 'number' && !Number.isFinite(val)) continue
       if (typeof val === 'string' && val.length > 400) continue
       applied[k] = val
@@ -896,6 +906,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     if ('partialCommitMinIntervalMs' in applied) engine.config.partialCommitMinIntervalMs = Math.max(0, Number(config.partialCommitMinIntervalMs) || 0)
     if ('maxActionsPerRun' in applied) engine.config.maxActionsPerRun = Math.max(1, Number(config.maxActionsPerRun) || 80)
     if ('reflect' in applied) engine._reflectFn = config.reflect === true ? reflectRun : null
+    if ('bargeIn' in applied && bridge.running) bridge.send({ cmd: 'barge_in', on: config.bargeIn !== false })
     savedSettings = { ...savedSettings, ...applied }
     try {
       mkdirSync(settingsDir, { recursive: true })
@@ -1031,6 +1042,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
               `已切句=${d.segments} 已发 partial=${d.partials}`,
               `TTS：speaking=${d.ttsSpeaking} voice=${d.ttsVoice || ''}`,
               `uiState=${d.uiState}`,
+              `播报时直接说话打断(barge-in)：${d.bargeIn ? '开' : '关'}${d.bargeRequested ? '（触发中）' : ''}`,
             ]
             // DSH 语音转写服务信息（provider / 语言 / 可选 provider）：识别精度与转写耗时主要取决于它
             try {
@@ -1177,7 +1189,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       }), 'skydive-flow tool resume')
       ctx.effect(() => registerTool({
         name: 'skydive_flow_settings',
-        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
+        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、bargeIn（播报时可直接说话打断，默认开；回声大的设备可关）、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
         parameters: {
           type: 'object',
           properties: {
@@ -1271,7 +1283,10 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       }
       case 'stop': {
         engine.stop('ui')
-        if (bridge.running) bridge.send({ cmd: 'speak_stop' })
+        if (bridge.running) {
+          bridge.send({ cmd: 'speak_stop' })
+          bridge.send({ cmd: 'overlay_clear' })
+        }
         return { ok: true, ...snapshot() }
       }
       case 'confirm': {
