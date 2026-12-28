@@ -79,6 +79,18 @@ export function classifyConfirmReply(text) {
   return 'other'
 }
 
+/** 语音“停止”类口令（partial / final 共用）：容忍重复、语气词与短后缀（“停止，停。”“停一下”“停下来吧”），
+ *  但整句必须只有停止的意思——不能把“停止播放音乐”这类正常指令误判成停止。 */
+export function isStopCommand(text) {
+  let t = String(text ?? '').replace(/[\s。.!！,，、?？~～]/g, '')
+  t = t.replace(/^(?:请|快|赶紧|立刻|马上|先|给我)+/, '')
+  if (!t || t.length > 10) return false
+  if (/^(?:停止|停下|停|急停|取消任务|取消当前任务|取消|算了|中断|别动|别动了|不要动|不要执行|暂停|stop|停一停|等一等|等等)+$/i.test(t)) return true
+  if (/^(?:停止|停下|停|急停|取消|暂停|别动|先停)(?:吧|啊|呀|一下|一下|等一下|下来?|下来吧)$/i.test(t)) return true
+  if (/^(?:不要|别|不用)(?:再)?(?:继续|执行|动手|做了|弄了|搞了|说了?)(?:吧|了|啊)?$/.test(t)) return true
+  return false
+}
+
 // ---------------- 本地即时指令（绕过模型，零等待） ----------------
 // 只匹配“意思完全确定、不需要看屏幕就能做”的短命令；任何不确定/复合/否定说法都交回模型。
 const INSTANT_ANCHORS = [

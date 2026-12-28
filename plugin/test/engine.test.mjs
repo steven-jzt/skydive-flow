@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply } from '../engine.js'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand } from '../engine.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, timeoutMs = 1500) {
@@ -693,6 +693,33 @@ test('classifyConfirmReply: allow/deny words vs a new instruction (which must su
   assert.equal(classifyConfirmReply('不要删除，打开记事本'), 'other')
   assert.equal(classifyConfirmReply(''), 'other')
   assert.equal(classifyConfirmReply(null), 'other')
+})
+
+test('isStopCommand: tolerates repeated/short stop phrases, but not normal commands that merely contain 停止', () => {
+  assert.equal(isStopCommand('停止'), true)
+  assert.equal(isStopCommand('停止，停。'), true)      // 实测日志里的原话
+  assert.equal(isStopCommand('停止，停'), true)
+  assert.equal(isStopCommand('停'), true)
+  assert.equal(isStopCommand('停停停'), true)
+  assert.equal(isStopCommand('停下'), true)
+  assert.equal(isStopCommand('停下来'), true)
+  assert.equal(isStopCommand('停一下'), true)
+  assert.equal(isStopCommand('停下来吧！'), true)
+  assert.equal(isStopCommand('先停'), true)
+  assert.equal(isStopCommand('马上停止'), true)
+  assert.equal(isStopCommand('取消任务'), true)
+  assert.equal(isStopCommand('取消'), true)
+  assert.equal(isStopCommand('算了'), true)
+  assert.equal(isStopCommand('别动了'), true)
+  assert.equal(isStopCommand('暂停'), true)
+  assert.equal(isStopCommand('不要继续了'), true)
+  assert.equal(isStopCommand('stop'), true)
+  assert.equal(isStopCommand('停止播放音乐'), false)
+  assert.equal(isStopCommand('停车'), false)
+  assert.equal(isStopCommand('帮我打开记事本'), false)
+  assert.equal(isStopCommand('停靠一下'), false)
+  assert.equal(isStopCommand(''), false)
+  assert.equal(isStopCommand(null), false)
 })
 
 test('a new instruction supersedes a pending confirmation (host stops the old run, then starts fresh, not merged)', async () => {

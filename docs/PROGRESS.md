@@ -4,13 +4,14 @@
 
 ## 1. 当前状态
 
-- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.1.2 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.1.3 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
 - 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
 - 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
-- 自动化测试：**32 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 27 项 + Client 渲染 5 项。
+- 自动化测试：**33 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 28 项 + Client 渲染 5 项。
 - 分享试用包：`tools\package-release.ps1` 生成 `dist\SkydiveFlow-<版本>.zip`（插件 + 预编译 sidecar + `install.cmd`/`uninstall.cmd` + [INSTALL.md](INSTALL.md)）。安装脚本会复制插件到 `%LOCALAPPDATA%\SkydiveFlow\plugin`、检查 DSH 环境并打开该目录；**最后一步“在 DSH 里添加插件/启用”仍需在 DSH 内完成**（脚本不改 profile）。
 - 速度优化（2026-12-29）：本地即时指令（窗口最小化/最大化/还原、显示桌面、鼠标锚点、应用启动、寒暄）、后台应用索引、即时指令跳过抓屏、更早的 partial/静音判定、模型信息缓存、时延指标。详见 [SPEED.md](SPEED.md)。
 - 确认态修复（2026-12-29 凌晨，v0.1.2）：确认状态下的“新指令/更正”不再被忽略（停止旧待确认任务并以新文本重跑）；任何渠道回答确认后立刻停 TTS；确认提示朗读截断；final 转写优先（abort 过期 partial）；新增 `audio` / `confirm_answer` / `confirm_superseded` 事件与 ASR `tookMs` 计时。
+- 停止与识别兜底（2026-12-29 凌晨，v0.1.3）：`isStopCommand` 容忍“停止，停。/停一下/停下来”等；**控制语音（停止/允许/拒绝/继续）被 partial 处理后，同一句 final 不再送模型**；语音停止同时关闭聆听（避免点黑窗被反向切掉的错位）；VAD 静音判定回到 600ms、最短语音 250ms（减少半句/空识别）；final 为空重试一次 + 同句 partial 兜底；可选 `asrProvider` / `language` 设置（默认跟随 DSH；本机云端 deepseek-asr 约 0.65s、本地 sensevoice-local 约 3s，默认不改）；diag 显示 STT provider。
 - 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径。
 - 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
 

@@ -478,8 +478,9 @@ namespace SkydiveFlow
 
         const int Rate = 16000, FrameMs = 100, FrameBytes = 3200, NumBuffers = 8;
         const double Threshold = 0.022;
-        // 速度调优（2026-12-29）：静音判定 650→450ms、partial 间隔 600→400ms、首个 partial 450→300ms。
-        const int SilenceMs = 450, MinSpeechMs = 200;
+        // 2026-12-29：partial 间隔 600→400ms、首个 partial 450→300ms（更快出字）；
+        // 静音判定回到 600ms、最短语音 250ms（450/200 太激进：实测会把“帮我把…（停顿）”切成半句并产生空识别）。
+        const int SilenceMs = 600, MinSpeechMs = 250;
         const int PartialEveryMs = 400, PartialMinMs = 300;
         IntPtr hwi = IntPtr.Zero;
         IntPtr[] hdrs;

@@ -327,3 +327,18 @@ sidecar → Host：
   `transcript.tookMs` / `asr_empty.tookMs` / `partial.tookMs` / `confirm_answer` / `confirm_superseded` 事件，便于区分 ASR 慢、
   确认态挂起与模型慢。单测 32 项（引擎 27 + Client 5）。
 - 实测回声：TTS 播报 2–3 秒期间（mic 开启、连续聆听）`rmsPeak=0.0272`、78 帧中 1 帧过阈值（0.022）→ 回声较低；声学 barge-in 仍留待后续。
+
+## 23. 停止口令、控制语音消费与识别兜底（2026-12-29 凌晨，v0.1.3）
+
+- engine：`isStopCommand(text)`（容忍“停止，停。/停一下/停下来吧/别动了/不要继续了”；“停止播放音乐/停车”不算）。
+- Host 语音控制层：
+  - `consumedControlUtt`：partial 阶段已消费的控制口令（停止 / 确认允许拒绝 / 暂停后继续）→ 同 utt 的 final 直接 `final_ignored`，不再送模型。
+  - 语音停止 `voiceStop()`：`engine.stop('voice')` + `speak_stop` + `listen off` + `listenOn=false` + UI idle；下次点黑窗/F9 重新开始聆听。
+    F10 / UI 急停行为不变。
+  - final 为空且 `audioMs>=400` → 等 150ms 重试一次；仍空且同句 partial（15 秒内）→ `asr_partial_fallback` 兜底；事件带 `tookMs`/`retried`。
+  - 可选 `asrProvider` / `language` 设置：`resolve({providerId, language})` 首选 provider，失败回退 DSH 默认（60 秒冷却），语言不被接受时降级 `auto`；
+    `speechLanguage` 在选本地 SenseVoice 且 DSH 语言为 auto 时给 `zh`。
+  - `skydive_flow_diag` 增补 DSH STT selection 与各 provider 语言列表（实测：deepseek-asr(auto) 约 0.5–0.7s；sensevoice-local(auto,zh,en,yue,ja,ko) 约 3s）。
+- sidecar：`SilenceMs=600`、`MinSpeechMs=250`（450/200 → 减少半句与空识别）；partial 间隔/首个门槛保持 400/300ms。
+- 实测：真实语速注入“停止，停。”→ `voice_stop` + 聆听关闭、无模型调用；`listen on` 恢复 listening。
+- 单测 33 项（引擎 28 + Client 5）。

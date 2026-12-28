@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { readdir as readdirAsync } from 'node:fs/promises'
-import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply } from './engine.js'
+import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand } from './engine.js'
 import { SidecarBridge } from './sidecar.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -56,7 +56,7 @@ export function apply(ctx, config = {}) {
   const settingsDir = join(homedir(), '.dsh-skydive-flow')
   const settingsFile = join(settingsDir, 'config.json')
 const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
-    'language', 'reasoningEffort', 'reflectReasoningEffort', 'visionModel', 'visionProvider', 'maxActionsPerRun', 'partialCommitMinIntervalMs']
+    'language', 'asrProvider', 'reasoningEffort', 'reflectReasoningEffort', 'visionModel', 'visionProvider', 'maxActionsPerRun', 'partialCommitMinIntervalMs']
   let savedSettings = {}
   try {
     if (existsSync(settingsFile)) {
@@ -97,6 +97,9 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
   let latestStreamFrame = null
   let streamFrameCount = 0
   let lastFinalUtt = -1
+  let consumedControlUtt = -1 // 这条语音已经在 partial 阶段被当成控制口令（停止/允许/拒绝/继续）消费：它的 final 不能再当新指令送模型
+  let asrPrefDisabledUntil = 0 // 首选 asrProvider 失败后的冷却截止时间
+  let lastPartial = { utt: 0, text: '', at: 0, ms: 0 } // 同一句最新的 partial 转写（final 为空时兜底）
   let partialInFlight = false
   let partialAbort = null
   let pendingPartial = null
@@ -593,26 +596,65 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
 
   // ---------------- sidecar 消息处理 ----------------
   const stt = () => { try { return ctx.get?.('speechToText') ?? null } catch { return null } }
-  function speechLanguage(service) {
+  function speechLanguage(service, providerId) {
     if (config.language) return config.language
     try {
       const snap = service.snapshot?.()
       const fromSnap = snap?.selection?.language
+      if (fromSnap && fromSnap !== 'auto') return fromSnap
+      // 中文为主的用户：本地 SenseVoice 支持语言提示，而 auto 容易把短句/中英混说识别歪；未显式配置时给它 zh。
+      if (providerId === 'sensevoice-local') return 'zh'
       if (fromSnap) return fromSnap
       const provider = service.listProviders?.()?.[0]
       return provider?.languages?.[0]
     } catch { return undefined }
   }
+  // 可选的转写 provider（设置 asrProvider，例如 sensevoice-local）：失败/不可用时回退 DSH 当前选择，60 秒内不再重试首选。
+  // language 不对（某个 provider 不认）时自动降级为 auto。
   async function transcribeWavToText(service, b64, signal) {
     const wav = Buffer.from(String(b64 || ''), 'base64')
-    const request = { audio: new Uint8Array(wav) }
-    const language = speechLanguage(service)
-    if (language) request.language = language
-    const spec = service.resolve(request)
-    const t = await service.transcribe(spec, signal || new AbortController().signal)
-    return String(t?.text ?? '').trim()
+    const audio = new Uint8Array(wav)
+    const preferred = Date.now() < asrPrefDisabledUntil ? '' : String(config.asrProvider || '').trim()
+    const lang = speechLanguage(service, preferred)
+    const buildReq = (providerId, language) => {
+      const r = { audio }
+      if (language) r.language = language
+      if (providerId) r.providerId = providerId
+      return r
+    }
+    const resolveSafe = (providerId, language) => {
+      try { return service.resolve(buildReq(providerId, language)) }
+      catch (err) {
+        if (language && language !== 'auto') return service.resolve(buildReq(providerId, 'auto'))
+        throw err
+      }
+    }
+    const spec = resolveSafe(preferred, lang)
+    try {
+      const t = await service.transcribe(spec, signal || new AbortController().signal)
+      return String(t?.text ?? '').trim()
+    } catch (err) {
+      if (!preferred || signal?.aborted) throw err
+      asrPrefDisabledUntil = Date.now() + 60000
+      pushEvent({ kind: 'log', message: `转写 provider「${preferred}」失败，60 秒内回退 DSH 默认：` + clampModelError(err) })
+      const t = await service.transcribe(resolveSafe('', lang), signal || new AbortController().signal)
+      return String(t?.text ?? '').trim()
+    }
   }
-  // 流式 partial：sidecar 每 ~600ms 发来当前句段快照；最新结果的转写驱动引擎提前决策。
+  /** 语音“停止/取消”口令：停止任务、停止播报，并**关闭持续聆听**回到「待命」。
+   *  这样下次点黑窗/F9 就是干净的“开始聆听”，不会再出现“刚才其实还在听，点一下反而关掉/点了没反应”的错位。 */
+  function voiceStop(reason = 'voice') {
+    engine.stop(reason)
+    if (bridge.running) {
+      bridge.send({ cmd: 'speak_stop' })
+      bridge.send({ cmd: 'listen', on: false })
+    }
+    listenOn = false
+    sendUi({ state: 'idle' })
+    pushEvent({ kind: 'voice_stop', reason })
+  }
+
+  // 流式 partial：sidecar 每约 400ms 发来当前句段快照；最新结果的转写驱动引擎提前决策。
   function queuePartialTranscription(msg) {
     if (config.partialAsr === false) return
     const utt = Number(msg.utt ?? 0)
@@ -640,25 +682,32 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       const tookMs = Date.now() - t0
       if (!text || job.utt <= lastFinalUtt) return
       pushEvent({ kind: 'partial', text, utt: job.utt, ms: job.ms, tookMs })
+      lastPartial = { utt: job.utt, text, at: Date.now(), ms: job.ms }
       // partial 阶段的打断/确认：短口令不必等整句 final（快半个静音窗口）
-      const plain = text.replace(/[\s。.!！]/g, '')
+      const plain = text.replace(/[\s。.!！,，、]/g, '')
+      if (isStopCommand(plain)) {
+        consumedControlUtt = Math.max(consumedControlUtt, job.utt)
+        voiceStop('voice')
+        return
+      }
       if (engine.state === 'paused') {
-        if (/^(继续|恢复|继续任务|接着做|resume)$/i.test(plain)) { engine.resume(); return }
+        if (/^(继续|恢复|继续任务|接着做|resume)$/i.test(plain)) {
+          consumedControlUtt = Math.max(consumedControlUtt, job.utt)
+          engine.resume()
+          pushEvent({ kind: 'resume', via: 'voice_partial' })
+          return
+        }
         return
       }
       if (engine.state === 'confirming') {
         const reply = classifyConfirmReply(plain)
         if (reply !== 'other') {
+          consumedControlUtt = Math.max(consumedControlUtt, job.utt)
           engine.approve(reply === 'allow')
           if (bridge.running) bridge.send({ cmd: 'speak_stop' })
           pushEvent({ kind: 'confirm_answer', approve: reply === 'allow', via: 'voice_partial' })
           return
         }
-        return
-      }
-      if (/^(停止|停下|停|急停|取消任务|取消当前任务|取消|算了|中断|stop)$/i.test(plain)) {
-        engine.stop('voice')
-        if (bridge.running) bridge.send({ cmd: 'speak_stop' })
         return
       }
       engine.pushPartial(text)
@@ -674,23 +723,56 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       if (pendingPartial) void pumpPartialTranscription()
     }
   }
-  async function transcribeAndSubmit(b64) {
+  async function transcribeAndSubmit(b64, utt, audioMs = 0) {
     try {
       const service = stt()
       if (!service) { pushEvent({ kind: 'error', message: 'DSH 语音识别服务不可用（请启用官方语音输入）' }); return }
       const t0 = Date.now()
-      const text = await transcribeWavToText(service, b64)
+      const uidEarly = Number(utt ?? 0) || 0
+      let text = await transcribeWavToText(service, b64)
+      let retried = false
+      // 整句识别为空但确实说了话（≥400ms）：稍等重试一次；仍为空时用同一句最新 partial 兜底（不再静默丢掉）
+      if (!text && audioMs >= 400 && !(uidEarly > 0 && uidEarly <= consumedControlUtt)) {
+        retried = true
+        await new Promise((resolve) => setTimeout(resolve, 150))
+        text = await transcribeWavToText(service, b64)
+        if (!text) {
+          const lp = lastPartial
+          if (lp && lp.utt === uidEarly && lp.text && Date.now() - lp.at < 15000) {
+            pushEvent({ kind: 'asr_partial_fallback', text: lp.text, utt: uidEarly })
+            text = lp.text
+          }
+        }
+      }
       const tookMs = Date.now() - t0
-      if (!text) { pushEvent({ kind: 'asr_empty', tookMs }); return }
-      pushEvent({ kind: 'transcript', text, final: true, tookMs })
-      // 语音控制层：确认状态下的“允许/拒绝”，以及任何时刻的急停口令，不进入模型决策。
+      if (!text) { pushEvent({ kind: 'asr_empty', tookMs, retried }); return }
+      pushEvent({ kind: 'transcript', text, final: true, tookMs, ...(retried ? { retried: true } : {}) })
+      // 同一句语音（同一 utt）的 partial 已经被当成控制口令（停止/允许/拒绝/继续）处理过：
+      // 它的 final 绝不能再送进模型，否则会多出一轮模型+播报（用户看到“说了停止，它又回了句已停止”，下一句被播报静音吞掉）。
+      const uid = Number(utt ?? 0) || 0
+      if (uid > 0 && uid <= consumedControlUtt) {
+        pushEvent({ kind: 'final_ignored', text, utt: uid, reason: 'control_already_handled' })
+        return
+      }
+      // 语音控制层：任何状态下的“停止/取消”口令（容忍重复与语气词：“停止，停。”“停一下”…），不进入模型决策。
+      if (isStopCommand(text)) {
+        consumedControlUtt = Math.max(consumedControlUtt, uid)
+        voiceStop('voice')
+        return
+      }
       if (engine.state === 'paused') {
-        if (/^(继续|恢复|继续任务|接着做|resume)[。.!！\s]*$/i.test(text)) { engine.resume(); return }
+        if (/^(继续|恢复|继续任务|接着做|resume)[。.!！\s]*$/i.test(text)) {
+          consumedControlUtt = Math.max(consumedControlUtt, uid)
+          engine.resume()
+          pushEvent({ kind: 'resume', via: 'voice_final' })
+          return
+        }
         // 其他话按新任务处理（engine.pushFinal 会清除 paused）
       }
       if (engine.state === 'confirming') {
         const reply = classifyConfirmReply(text)
         if (reply !== 'other') {
+          consumedControlUtt = Math.max(consumedControlUtt, uid)
           engine.approve(reply === 'allow')
           if (bridge.running) bridge.send({ cmd: 'speak_stop' })
           pushEvent({ kind: 'confirm_answer', approve: reply === 'allow', via: 'voice_final' })
@@ -702,11 +784,6 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         if (bridge.running) bridge.send({ cmd: 'speak_stop' })
         sendUi({ text, state: 'deciding' })
         void engine.pushFinal(text).catch(() => {})
-        return
-      }
-      if (/^(停止|停下|停|急停|取消任务|取消当前任务|算了|中断|stop)[。.!！\s]*$/i.test(text)) {
-        engine.stop('voice')
-        if (bridge.running) bridge.send({ cmd: 'speak_stop' })
         return
       }
       sendUi({ text, state: 'deciding' })
@@ -728,7 +805,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         pendingPartial = null
         if (partialAbort) { try { partialAbort.abort() } catch { /* ignore */ } } // final 的转写优先，别和过期的 partial 抢识别服务
         pushEvent({ kind: 'audio', utt: lastFinalUtt, ms: Number(msg.ms ?? 0) || 0 })
-        void transcribeAndSubmit(msg.wav)
+        void transcribeAndSubmit(msg.wav, lastFinalUtt, Number(msg.ms ?? 0) || 0)
         break
       case 'audio_partial':
         queuePartialTranscription(msg)
@@ -927,6 +1004,8 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
             if (e.message) parts.push(String(e.message).replace(/\s+/g, ' ').slice(0, 90))
             if (e.action) parts.push(`${e.action.kind}(${Math.round(e.action.x ?? 0)},${Math.round(e.action.y ?? 0)})`)
             if (e.name) parts.push(String(e.name))
+            if (e.name === 'click_toggle' && e.on != null) parts.push(e.on ? 'on' : 'off')
+            if (e.reason) parts.push(String(e.reason))
             if (e.tookMs != null) parts.push(`asr=${e.tookMs}ms`)
             if (e.approve != null) parts.push(e.approve ? 'allow' : 'deny')
             if (e.kind === 'audio' && e.ms != null) parts.push(`${e.ms}ms`)
@@ -953,6 +1032,26 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
               `TTS：speaking=${d.ttsSpeaking} voice=${d.ttsVoice || ''}`,
               `uiState=${d.uiState}`,
             ]
+            // DSH 语音转写服务信息（provider / 语言 / 可选 provider）：识别精度与转写耗时主要取决于它
+            try {
+              const s = stt()
+              if (!s) lines.push('语音转写：DSH speechToText 服务不可用（请启用官方语音输入 / voice-input bundle）')
+              else {
+                const snap = s.snapshot?.() || {}
+                const sel = snap.selection || snap.current || null
+                let provs = []
+                try {
+                  provs = (s.listProviders?.() || []).map((p) => {
+                    if (!p) return '?'
+                    const id = p.id || p.providerId || p.name || '?'
+                    const langs = Array.isArray(p.languages) ? p.languages : []
+                    return langs.length ? `${id}(${langs.join(',')})` : String(id)
+                  })
+                } catch { provs = [] }
+                lines.push('语音转写服务：' + (sel ? JSON.stringify(sel).slice(0, 300) : '(无 selection)'))
+                lines.push('可选 provider：' + (provs.length ? provs.join(' | ') : '(未知)'))
+              }
+            } catch (err) { lines.push('语音转写服务信息读取失败：' + clampModelError(err)) }
             return { ok: true, note: lines.join('\n') }
           } catch (err) {
             return { ok: false, note: '取 sidecar 诊断失败：' + clampModelError(err) }
@@ -1078,7 +1177,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       }), 'skydive-flow tool resume')
       ctx.effect(() => registerTool({
         name: 'skydive_flow_settings',
-        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun 等。不传 set 时返回当前设置。',
+        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
         parameters: {
           type: 'object',
           properties: {

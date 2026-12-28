@@ -326,3 +326,28 @@ node --test plugin/test/engine.test.mjs
 - 实测：TTS 播报约 2–3 秒期间（开启连续聆听）78 帧中仅 1 帧过阈值、`rmsPeak=0.0272`（阈值 0.022）→ 回声较低；
   “播报时直接说话打断”（声学 barge-in）具备实现条件，但本版仍保持播报时静音，打断需点浮窗或按 F9。
 - 单测增至 **32 项**（引擎 27 + Client 渲染 5）。
+
+## 后续：停止口令 / 控制语音被重复提交 / 识别兜底（2026-12-29 00:3x，v0.1.3）
+
+- 用户反馈“说停止后它停下，但怎么点都不能再输入；语音识别精度也待提高”。事件日志（00:23–00:24）显示：
+  - 说“停止，停。”时 partial 命中停止，但随后的 final “停止，停。”不在原停止词表中 → 被当成新指令送进模型 →
+    模型回“已停止。”+ TTS 约 1.5s（播报静音吞掉下一句）；同晚 partial “拒绝” 的 final “拒绝。” 也被再次送进模型（多一轮模型 + 3.6s 播报）。
+  - 停止后聆听仍开着；用户点黑窗反而把聆听关掉，再点才开，状态容易错位。
+  - 识别质量：出现半句（“帮我把第。”→“帮我把地支。”“帮我打开。”）与 600–1100ms 语音的 `asr_empty`；`SilenceMs=450` 偏激进。
+- 修复：
+  - `isStopCommand(text)`：容忍“停止，停。”“停一下”“停下来吧”“停停停”“别动了”“不要继续了”等；整句必须只有停止含义
+    （“停止播放音乐”“停车”不算）。
+  - **控制语句消费**：同一条语音（同一 utt）若 partial 已被当停止/允许/拒绝/继续处理，final 直接忽略（`final_ignored`）——不再多跑一轮模型和播报。
+  - 语音停止现在同时**关闭持续聆听**回到待命（下次点黑窗/F9 是重新开始聆听，状态不再错位）；F10 / 胶囊急停保持原行为（只停任务）。
+  - VAD：`SilenceMs` 450→600ms、`MinSpeechMs` 200→250ms；partial 仍 400ms / 首个 300ms。
+  - ASR：final 为空且音频 ≥400ms → 等 150ms 重试一次；仍为空且同句有 partial → 用 partial 兜底（`asr_partial_fallback`）；
+    `transcript` / `asr_empty` 带 `tookMs` 与 `retried`。
+  - 新设置 `asrProvider`（留空=跟随 DSH；可强制 deepseek-asr / sensevoice-local）与 `language`（留空跟随 DSH；如 zh）；
+    首选 provider 失败自动回退 DSH 默认（60 秒冷却）；`skydive_flow_diag` 显示当前 STT selection 与各 provider 支持的语言。
+- Provider A/B（本机、合成语音经真实语音链路）：
+  - deepseek-asr：「请用一句话鼓励我，不要操作电脑。」识别完全正确，`asr=645ms`；
+  - sensevoice-local：另外两句（“把鼠标移到屏幕正中央。”“请用一句话鼓励我，不要操作电脑。”）也都识别正确，但 `asr=3801ms`
+    （首句含加载）、`3027ms` → 本机本地 provider 慢约 5 倍，默认仍跟随 DSH（deepseek-asr），本地仅作可选。
+- 实测停止流程：合成“停止，停。”按真实语速送入 → 识别 `停止。` / `停。` → `voice_stop` → `hotkey click_toggle off`
+  （无模型调用、无 `final_ignored` 复发），随后 `listen on` 成功恢复 `listening=true`。
+- 单测增至 **33 项**（引擎 28 + Client 渲染 5）。
