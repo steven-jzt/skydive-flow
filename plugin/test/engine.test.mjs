@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut } from '../engine.js'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply } from '../engine.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, timeoutMs = 1500) {
@@ -674,4 +674,50 @@ test('instantHint skips the pre-decision frame capture for local instant command
   await flow2.submitText('普通任务')
   await flow2.whenIdle()
   assert.equal(frames2, 1, 'model path still captures a frame')
+})
+
+test('classifyConfirmReply: allow/deny words vs a new instruction (which must supersede, not be ignored)', () => {
+  assert.equal(classifyConfirmReply('允许'), 'allow')
+  assert.equal(classifyConfirmReply('允许。'), 'allow')
+  assert.equal(classifyConfirmReply('确认授权'), 'allow')
+  assert.equal(classifyConfirmReply('好的'), 'allow')
+  assert.equal(classifyConfirmReply('继续'), 'allow')
+  assert.equal(classifyConfirmReply('可以。'), 'allow')
+  assert.equal(classifyConfirmReply('拒绝'), 'deny')
+  assert.equal(classifyConfirmReply('算了'), 'deny')
+  assert.equal(classifyConfirmReply('取消'), 'deny')
+  assert.equal(classifyConfirmReply('不用了'), 'deny')
+  assert.equal(classifyConfirmReply('不要了'), 'deny')
+  assert.equal(classifyConfirmReply('打开记事本'), 'other')
+  assert.equal(classifyConfirmReply('把鼠标移到屏幕中央'), 'other')
+  assert.equal(classifyConfirmReply('不要删除，打开记事本'), 'other')
+  assert.equal(classifyConfirmReply(''), 'other')
+  assert.equal(classifyConfirmReply(null), 'other')
+})
+
+test('a new instruction supersedes a pending confirmation (host stops the old run, then starts fresh, not merged)', async () => {
+  const actuator = fakeActuator()
+  const seen = []
+  const flow = new SkydiveFlow({
+    actuator,
+    async *decide(ctx) {
+      seen.push(ctx.text)
+      if (seen.length === 1) { yield 'confirm 要删除这个文件吗？\n'; return }
+      yield 'say 好的，打开记事本\ndone\n'
+    },
+  })
+  const first = flow.submitText('删除文件')
+  await waitFor(() => flow.state === 'confirming' && flow.snapshot().pendingConfirm)
+  // 模拟 Host：final 语音不是“允许/拒绝”而是一条新指令 → stop('superseded') + pushFinal(新文本)
+  assert.equal(classifyConfirmReply('打开记事本'), 'other')
+  flow.stop('superseded')
+  await first
+  assert.equal(flow.state, 'idle')
+  await flow.pushFinal('打开记事本')
+  await flow.whenIdle()
+  assert.equal(seen.length, 2)
+  assert.equal(seen[1], '打开记事本', 'new instruction runs as a fresh goal, not "old goal + supplement"')
+  assert.equal(flow.reply, '好的，打开记事本')
+  assert.equal(actuator.calls.length, 0)
+  assert.equal(flow.state, 'idle')
 })

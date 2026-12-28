@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { readdir as readdirAsync } from 'node:fs/promises'
-import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut } from './engine.js'
+import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply } from './engine.js'
 import { SidecarBridge } from './sidecar.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -98,6 +98,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
   let streamFrameCount = 0
   let lastFinalUtt = -1
   let partialInFlight = false
+  let partialAbort = null
   let pendingPartial = null
   let partialDiagLogged = false
   let lastPartialUtt = -1
@@ -565,7 +566,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         break
       case 'confirm':
         sendUi({ state: 'confirming', text: ev.text })
-        if (config.tts !== false && bridge.running && ev.text) bridge.send({ cmd: 'speak', text: ev.text })
+        if (config.tts !== false && bridge.running && ev.text) {
+          // 确认提示会被朗读，而朗读期间麦克风是静音的：控制朗读长度，并在用户回答后立刻停播
+          let spoken = String(ev.text)
+          if (spoken.length > 40) spoken = spoken.slice(0, 38) + '……'
+          if (!/允许|拒绝|确认/.test(spoken)) spoken += ' 请说允许或拒绝。'
+          bridge.send({ cmd: 'speak', text: spoken })
+        }
         break
       case 'reflect_start':
         sendUi({ state: 'reflecting' })
@@ -596,13 +603,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       return provider?.languages?.[0]
     } catch { return undefined }
   }
-  async function transcribeWavToText(service, b64) {
+  async function transcribeWavToText(service, b64, signal) {
     const wav = Buffer.from(String(b64 || ''), 'base64')
     const request = { audio: new Uint8Array(wav) }
     const language = speechLanguage(service)
     if (language) request.language = language
     const spec = service.resolve(request)
-    const t = await service.transcribe(spec, new AbortController().signal)
+    const t = await service.transcribe(spec, signal || new AbortController().signal)
     return String(t?.text ?? '').trim()
   }
   // 流式 partial：sidecar 每 ~600ms 发来当前句段快照；最新结果的转写驱动引擎提前决策。
@@ -622,13 +629,17 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     partialInFlight = true
     const job = pendingPartial
     pendingPartial = null
+    const ac = new AbortController()
+    partialAbort = ac
     try {
       if (job.utt <= lastFinalUtt) return
       const service = stt()
       if (!service) return
-      const text = await transcribeWavToText(service, job.wav)
+      const t0 = Date.now()
+      const text = await transcribeWavToText(service, job.wav, ac.signal)
+      const tookMs = Date.now() - t0
       if (!text || job.utt <= lastFinalUtt) return
-      pushEvent({ kind: 'partial', text, utt: job.utt, ms: job.ms })
+      pushEvent({ kind: 'partial', text, utt: job.utt, ms: job.ms, tookMs })
       // partial 阶段的打断/确认：短口令不必等整句 final（快半个静音窗口）
       const plain = text.replace(/[\s。.!！]/g, '')
       if (engine.state === 'paused') {
@@ -636,8 +647,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         return
       }
       if (engine.state === 'confirming') {
-        if (/^(确认授权|确认|允许|同意|可以|好的|好|行|是|yes|ok)$/i.test(plain)) { engine.approve(true); return }
-        if (/^(拒绝|不允许|不同意|取消|不行|不用|否|no)$/i.test(plain)) { engine.approve(false); return }
+        const reply = classifyConfirmReply(plain)
+        if (reply !== 'other') {
+          engine.approve(reply === 'allow')
+          if (bridge.running) bridge.send({ cmd: 'speak_stop' })
+          pushEvent({ kind: 'confirm_answer', approve: reply === 'allow', via: 'voice_partial' })
+          return
+        }
         return
       }
       if (/^(停止|停下|停|急停|取消任务|取消当前任务|取消|算了|中断|stop)$/i.test(plain)) {
@@ -647,11 +663,13 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       }
       engine.pushPartial(text)
     } catch (err) {
+      if (ac.signal.aborted) return // 被 final 抢先：丢掉过期的 partial 结果
       if (!partialDiagLogged) {
         partialDiagLogged = true
         pushEvent({ kind: 'log', message: '流式转写失败（后续只记日志）: ' + clampModelError(err) })
       }
     } finally {
+      if (partialAbort === ac) partialAbort = null
       partialInFlight = false
       if (pendingPartial) void pumpPartialTranscription()
     }
@@ -660,18 +678,30 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
     try {
       const service = stt()
       if (!service) { pushEvent({ kind: 'error', message: 'DSH 语音识别服务不可用（请启用官方语音输入）' }); return }
+      const t0 = Date.now()
       const text = await transcribeWavToText(service, b64)
-      if (!text) { pushEvent({ kind: 'asr_empty' }); return }
-      pushEvent({ kind: 'transcript', text, final: true })
+      const tookMs = Date.now() - t0
+      if (!text) { pushEvent({ kind: 'asr_empty', tookMs }); return }
+      pushEvent({ kind: 'transcript', text, final: true, tookMs })
       // 语音控制层：确认状态下的“允许/拒绝”，以及任何时刻的急停口令，不进入模型决策。
       if (engine.state === 'paused') {
         if (/^(继续|恢复|继续任务|接着做|resume)[。.!！\s]*$/i.test(text)) { engine.resume(); return }
         // 其他话按新任务处理（engine.pushFinal 会清除 paused）
       }
       if (engine.state === 'confirming') {
-        if (/^(确认授权|确认|允许|同意|可以|好的|好|行|是|yes|ok)[。.!！\s]*$/i.test(text)) { engine.approve(true); return }
-        if (/^(拒绝|不允许|不同意|取消|不行|不用|否|no)[。.!！\s]*$/i.test(text)) { engine.approve(false); return }
-        pushEvent({ kind: 'log', message: '等待确认中，忽略非确认语音：' + text })
+        const reply = classifyConfirmReply(text)
+        if (reply !== 'other') {
+          engine.approve(reply === 'allow')
+          if (bridge.running) bridge.send({ cmd: 'speak_stop' })
+          pushEvent({ kind: 'confirm_answer', approve: reply === 'allow', via: 'voice_final' })
+          return
+        }
+        // 不是“允许/拒绝”，而是另一条指令/更正：放弃待确认的旧任务，立刻作为新指令执行（不再被动等到 120 秒超时）
+        pushEvent({ kind: 'confirm_superseded', text })
+        engine.stop('superseded')
+        if (bridge.running) bridge.send({ cmd: 'speak_stop' })
+        sendUi({ text, state: 'deciding' })
+        void engine.pushFinal(text).catch(() => {})
         return
       }
       if (/^(停止|停下|停|急停|取消任务|取消当前任务|算了|中断|stop)[。.!！\s]*$/i.test(text)) {
@@ -696,6 +726,8 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
       case 'audio':
         lastFinalUtt = Math.max(lastFinalUtt, Number(msg.utt ?? 0) || 0)
         pendingPartial = null
+        if (partialAbort) { try { partialAbort.abort() } catch { /* ignore */ } } // final 的转写优先，别和过期的 partial 抢识别服务
+        pushEvent({ kind: 'audio', utt: lastFinalUtt, ms: Number(msg.ms ?? 0) || 0 })
         void transcribeAndSubmit(msg.wav)
         break
       case 'audio_partial':
@@ -709,7 +741,12 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         break
       case 'hotkey':
         if (msg.name === 'stop') engine.stop('hotkey')
-        else if (msg.name === 'confirm') engine.approve(Boolean(msg.approve))
+        else if (msg.name === 'confirm') {
+          const approve = Boolean(msg.approve)
+          pushEvent({ kind: 'confirm_answer', approve, via: 'overlay' })
+          engine.approve(approve)
+          if (bridge.running) bridge.send({ cmd: 'speak_stop' })
+        }
         else if (msg.name === 'takeover') engine.pause('takeover')
         else if (msg.name === 'talk_down') sendUi({ state: 'listening' })
         else if (msg.name === 'talk_up') sendUi({ state: listenOn ? 'listening' : engine.state })
@@ -890,6 +927,9 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
             if (e.message) parts.push(String(e.message).replace(/\s+/g, ' ').slice(0, 90))
             if (e.action) parts.push(`${e.action.kind}(${Math.round(e.action.x ?? 0)},${Math.round(e.action.y ?? 0)})`)
             if (e.name) parts.push(String(e.name))
+            if (e.tookMs != null) parts.push(`asr=${e.tookMs}ms`)
+            if (e.approve != null) parts.push(e.approve ? 'allow' : 'deny')
+            if (e.kind === 'audio' && e.ms != null) parts.push(`${e.ms}ms`)
             return parts.join(' ')
           })
           return { ok: true, note: lines.join('\n') || '(无事件)' }
@@ -1136,7 +1176,10 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'reflectTim
         return { ok: true, ...snapshot() }
       }
       case 'confirm': {
-        engine.approve(Boolean(payload?.approve))
+        const approve = Boolean(payload?.approve)
+        pushEvent({ kind: 'confirm_answer', approve, via: 'ui' })
+        engine.approve(approve)
+        if (bridge.running) bridge.send({ cmd: 'speak_stop' })
         return { ok: true, ...snapshot() }
       }
       case 'listen': {

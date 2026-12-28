@@ -23,7 +23,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.1）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.2）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
@@ -32,7 +32,7 @@ plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.1.1�
   package.json / locale / icon
   native/SkydiveOverlay.cs      原生 WinForms sidecar 源码：浮窗、热键、麦克风 VAD、TTS、键鼠注入、UIA 门禁、UIA 探测
   native/SkydiveOverlay.exe     已构建的 sidecar（Windows x64，随仓库提供）
-  test/engine.test.mjs          引擎单测（25 项）
+  test/engine.test.mjs          引擎单测（27 项）
   test/client.test.mjs          Client 渲染冒烟测试（5 项，不启动浏览器）
   README.md                     详细开发日志、实测记录与已知限制
 docs/
@@ -76,7 +76,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-native.ps1
 node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
 ```
 
-当前 **30 项全部通过**（引擎 25 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本。
+当前 **32 项全部通过**（引擎 27 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本。
 
 ## 已知限制（务必先读）
 

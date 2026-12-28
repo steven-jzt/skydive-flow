@@ -317,3 +317,13 @@ sidecar → Host：
 - Host：应用索引（开始菜单/桌面 .lnk + 内置系统工具；异步预热 + 5 分钟 TTL 的 SWR）、`canSeeModel` 60 秒缓存、
   `metric` 事件（prepare/ttft/instant/act）、snapshot.latency 与 status 时延行；默认 partialStableMs 300、partialCommitMinIntervalMs 700、earlyMinChars 10。
 - 实测（本机单次）：即时指令 0ms 首 token、完成 121–251ms；模型聊天/截图 1.3–1.4s 首 token；详见 `docs/SPEED.md`。
+
+## 22. 确认态与“第二句话”延迟修复（2026-12-29 凌晨，v0.1.2）
+
+- engine：`classifyConfirmReply(text)` → `'allow' | 'deny' | 'other'`（扩充允许/拒绝口语词）。
+- Host：`confirming` 状态下 final 若为 `other`（新指令/更正）→ `engine.stop('superseded')` + `pushFinal(新文本)`（新目标，不与旧任务合并）；
+  回答确认（overlay/ui/voice_partial/voice_final）后立即 `speak_stop`；确认提示 TTS 文本截断 ≤40 字并按需追加“请说允许或拒绝。”。
+- 语音流水线：`audio` 整句到达时 abort 在途 partial 转写（`partialAbort`）并丢弃过期结果；新增 `audio` /
+  `transcript.tookMs` / `asr_empty.tookMs` / `partial.tookMs` / `confirm_answer` / `confirm_superseded` 事件，便于区分 ASR 慢、
+  确认态挂起与模型慢。单测 32 项（引擎 27 + Client 5）。
+- 实测回声：TTS 播报 2–3 秒期间（mic 开启、连续聆听）`rmsPeak=0.0272`、78 帧中 1 帧过阈值（0.022）→ 回声较低；声学 barge-in 仍留待后续。

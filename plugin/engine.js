@@ -67,6 +67,18 @@ export function looksLikeMessageInput(name) {
   return /消息|输入|回复|评论|留言|提问|message|chat|reply|comment|compose/.test(s)
 }
 
+// 语音回答待确认项的归类：'allow' | 'deny' | 'other'。
+// “other” 在确认状态下表示用户说的是一条新指令/更正（Host 会放弃旧任务并以新指令重跑），不能傻等 120 秒超时。
+const CONFIRM_ALLOW_RE = /^(?:确认授权|确认执行|确认|允许执行|允许|同意|可以|好的|好|行|是|是的|对|对的|没问题|继续|执行|确定|yes|ok)[。.!！\s]*$/i
+const CONFIRM_DENY_RE = /^(?:拒绝|不允许|不同意|取消|不行|不用了?|不用|算了|不要了?|不要|先别|别|否|no)[。.!！\s]*$/i
+export function classifyConfirmReply(text) {
+  const t = String(text ?? '').replace(/\s+/g, '')
+  if (!t) return 'other'
+  if (CONFIRM_ALLOW_RE.test(t)) return 'allow'
+  if (CONFIRM_DENY_RE.test(t)) return 'deny'
+  return 'other'
+}
+
 // ---------------- 本地即时指令（绕过模型，零等待） ----------------
 // 只匹配“意思完全确定、不需要看屏幕就能做”的短命令；任何不确定/复合/否定说法都交回模型。
 const INSTANT_ANCHORS = [
