@@ -978,6 +978,8 @@ namespace SkydiveFlow
     /// 坐标与 DSL 一致：0..1000 归一化到整个虚拟桌面；画的内容随下一次状态类动作或 clear 自动清除。</summary>
     public sealed class OverlayCanvas : Form
     {
+        [DllImport("user32.dll")]
+        static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
         public sealed class Mark
         {
             public string op = "";
@@ -1002,6 +1004,12 @@ namespace SkydiveFlow
             SetStyle(ControlStyles.Selectable, false);
         }
         protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // Windows 10 2004+：标注层不进入截图/录屏——模型的下一张截图不会拍到自己画的圈和标签（正版也强调标注/抓屏隔离）
+            try { SetWindowDisplayAffinity(Handle, 0x00000011); } catch { }
+        }
         protected override CreateParams CreateParams
         {
             get

@@ -91,6 +91,23 @@ export function isStopCommand(text) {
   return false
 }
 
+/** 可选唤醒词门控（防会议/视频/环境人声被当成指令）：配置了 wakeWord 时，新指令必须以它开头（忽略空格与标点、大小写）；
+ *  返回去掉唤醒词后的指令文本；未配置 wakeWord 时原样返回；没以唤醒词开头返回 null。
+ *  停止、允许/拒绝、继续等控制口令由调用方在此之前处理，不受唤醒词限制。 */
+export function stripWakeWord(text, wakeWord) {
+  const w = String(wakeWord ?? '').trim()
+  const t = String(text ?? '').trim()
+  if (!w) return t
+  const norm = (s) => s.replace(/[\s,，。.!！、?？~～]/g, '').toLowerCase()
+  const nt = norm(t), nw = norm(w)
+  if (!nw || !nt.startsWith(nw)) return null
+  let count = 0, i = 0
+  for (; i < t.length && count < nw.length; i++) {
+    if (!/[\s,，。.!！、?？~～]/.test(t[i])) count++
+  }
+  return t.slice(i).replace(/^[\s,，。.!！、?？~～]+/, '').trim()
+}
+
 // ---------------- 本地即时指令（绕过模型，零等待） ----------------
 // 只匹配“意思完全确定、不需要看屏幕就能做”的短命令；任何不确定/复合/否定说法都交回模型。
 const INSTANT_ANCHORS = [

@@ -355,3 +355,13 @@ sidecar → Host：
   `HandleCommand action`：kind=overlay → `form.ApplyOverlay(action)` 不注入键鼠；其它状态类动作前 `ClearOverlay()`；`clear` / F10 / 语音停止 / 胶囊急停 / host `overlay_clear` 清空。
   `--overlay-selftest` 离屏渲染 PNG（不建窗口）；真实模型标注实屏截图核对后由 `clear` 清除。
 - 单测 35 项（引擎 30 + Client 5）。
+
+## 25. 夜间推进续（v0.2.1）：标注抓屏隔离、可选唤醒词、调研笔记
+
+- `OverlayCanvas.OnHandleCreated` → `SetWindowDisplayAffinity(Handle, 0x11 /* WDA_EXCLUDEFROMCAPTURE */)`；CopyFromScreen 实测标注不进截图（侧车抓屏同为 GDI）。
+- engine `stripWakeWord(text, wakeWord)`；Host 在 partial / final（普通新指令 & 确认态取代新指令）走唤醒词门控，不匹配 → `wake_ignored`；
+  停止（`isStopCommand`）、确认允许/拒绝（`classifyConfirmReply`）、暂停后“继续”分支在门控之前处理，不受唤醒词限制；`wakeWord` 设置留空=关闭。
+- 新工具 `skydive_flow_overlay`（点/圈/箭头/标签/清除，直接请求 sidecar action，绕过模型）。
+- `docs/research/skydive-genuine-notes.md`：子代理产出（241 行；官方/第三方来源 + 未核实项 + 8 条建议）。关键提醒：正版默认不语音播报；
+  官方无 ms/帧率/token 数据；系统卡两级安全检查与红队复现；Acoustic Cascade 外部语音注入（未同行评审）；标注应抓屏隔离。
+- 单测 36 项（引擎 31 + Client 5）。

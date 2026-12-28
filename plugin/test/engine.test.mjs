@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand } from '../engine.js'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord } from '../engine.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, timeoutMs = 1500) {
@@ -779,4 +779,16 @@ test('overlay actions flow through to the actuator without triggering safety con
   assert.deepEqual(actuator.calls[1], { kind: 'overlay', op: 'arrow', x: 800, y: 200, x2: 600, y2: 400 })
   assert.equal(flow.reply, '标出来了')
   assert.ok(!events.includes('confirming'))
+})
+
+test('stripWakeWord: optional wake-word gate for ambient speech (off when empty)', () => {
+  assert.equal(stripWakeWord('打开记事本', ''), '打开记事本')
+  assert.equal(stripWakeWord('打开记事本', undefined), '打开记事本')
+  assert.equal(stripWakeWord('小天，打开记事本', '小天'), '打开记事本')
+  assert.equal(stripWakeWord('小天 打开记事本', '小天'), '打开记事本')
+  assert.equal(stripWakeWord('小天。把鼠标移到屏幕中央', '小天'), '把鼠标移到屏幕中央')
+  assert.equal(stripWakeWord(' Hey, open notepad', 'hey'), 'open notepad')
+  assert.equal(stripWakeWord('打开记事本', '小天'), null) // no wake word -> ignored when gate is on
+  assert.equal(stripWakeWord('今天天气不错', '小天'), null)
+  assert.equal(stripWakeWord('小天', '小天'), '') // wake word only -> nothing to run
 })

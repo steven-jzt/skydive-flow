@@ -375,3 +375,18 @@ node --test plugin/test/engine.test.mjs
   - 引擎：parseActionLine 支持 overlay（0..1000 校验；label 必须有文字；arrow 必须 4 个坐标）；单测 +2（解析、经 actuator 且不触发 safety confirm）。
   - 新增 Agent 工具 `skydive_flow_overlay`（op=point|circle|arrow|label|clear，直接画/清除，不移动鼠标不点击）；用于 DSH 内直接演示或测试。
 - 单测增至 **35 项**（引擎 30 + Client 渲染 5）。
+
+## 夜间推进续（2026-12-29 凌晨，v0.2.1）：标注隔离 / 唤醒词 / 调研
+
+- **标注不进截图**：`OverlayCanvas.OnHandleCreated` 调 `SetWindowDisplayAffinity(Handle, WDA_EXCLUDEFROMCAPTURE=0x11)`（Win10 2004+）；
+  实测：标注存在时用 `CopyFromScreen` 截图看不到标注，标注本身仍在物理屏幕上显示。模型的下一张截图不会拍到自己画的圈/气泡。
+- **可选唤醒词**：`stripWakeWord(text, wakeWord)`（忽略空格标点大小写）；设置 `wakeWord` 后，连续聆听里**只有以它开头的新指令才执行**
+  （被忽略的记 `wake_ignored` 事件）；“停止、允许/拒绝、继续”等控制口令无需唤醒词；确认待定时也只有带唤醒词的新指令才能取代旧任务。
+  留空=关闭（默认）。实测：合成“打开记事本”（无唤醒词）→ transcript 后 `wake_ignored`，没有启动应用；合成“小天，你好”→ VAD 分成“你好。”（忽略）与“小天，你。”→ 去掉唤醒词后 final“你。”进入模型回复。
+- **新工具** `skydive_flow_overlay`：op=point|circle|arrow|label|clear，直接画/清除标注（不经模型、不移动鼠标）；已实测画点与清除。
+- **正版调研**：`docs/research/skydive-genuine-notes.md`（子代理完成；官方发布页/Help Center/GPT-6.1 Terra 系统卡附录 + 第三方拆解，每条附 URL；8 条可落地建议）。
+  要点：正版默认不语音播报（“沉默的搭档”）→“播报时插话”是 *我们* 的 TTS 场景；官方未公布 ms/帧率/token；第三方称 30fps H.264/WebRTC、推理步约 0.25s（未证实）；
+  安全：发送/永久删除前“请审阅+暂停几秒”，系统卡两级同步安全检查（probe→推理系统，表15 召回率），红队 24 项重测仍有 6 完整+2 部分复现；不保留音视频/不训练，flag 时可能保留文字记录/屏幕摘要/动作记录（第三方称 30 天，未核实）。
+  风险：Acoustic Cascade（未经同行评审）称会议音频 2.6s 触发打开网页，正版无公开声纹校验 → 我们的连续聆听同样有环境人声/注入风险；
+  本次用“可选唤醒词”缓解（默认关闭），更彻底需声纹/回声消除/场景模式。系统卡细节见笔记（deploymentsafety.openai.com/gpt-6-1-terra/skydive）。
+- 单测增至 **36 项**（引擎 31 + Client 渲染 5）。

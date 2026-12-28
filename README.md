@@ -6,7 +6,7 @@
 
 **下载试用（给朋友）**：打开 [Releases](https://github.com/steven-jzt/skydive-flow/releases) 下载最新的 `SkydiveFlow-<版本>.zip` → 完整解压 → 双击 `install.cmd` → 按脚本提示在 DSH 里添加插件。详细步骤、安全与隐私、FAQ 见 [docs/INSTALL.md](docs/INSTALL.md)。
 
-> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。
+> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。
 
 ## 它能做什么
 
@@ -19,6 +19,7 @@
 - **停止口令更可靠**：说“停止，停。”“停一下”“停下来吧”“算了”“别动了”都会直接停止，**停止的同时关闭聆听**回到待命（下次点黑窗/F9 是重新开始聆听，不会再出现“点了反而关掉”的错位）；partial 阶段已处理的停止/允许/拒绝/继续不会被 final 重复提交给模型；整句识别为空时重试一次并用同句 partial 兜底；`skydive_flow_diag` 显示 DSH 当前语音转写 provider。
 - **屏幕指导 / 标注**：`point x y [说明]`、`circle x y [说明]` / `circle x1 y1 x2 y2`、`arrow x1 y1 x2 y2`、`label x y 文本`、`clear`。标注画在全屏置顶、**鼠标穿透、不抢焦点**的透明叠加层上（红圈+白描边、深色文字气泡），只显示、不注入键鼠；“教我/在哪里/指给我看”这类请求会用标注指位置 + 一句说明，不替你点。真正执行点击/输入/按键/滚动/窗口/启动时自动清除标注，`clear`、F10、语音“停止”、急停也会清。
 - 也可以直接调用工具 **`skydive_flow_overlay`**（op=point|circle|arrow|label|clear）画/清除同样的标注；不移动鼠标、不点击。
+- **可选唤醒词（`wakeWord`）**：在设置里设一个唤醒词（如 `小天`）后，连续聆听中**只有以它开头的新语音指令才会执行**，会议/视频/旁人说话会被忽略（`wake_ignored` 事件）；“停止、允许、拒绝、继续”等控制口令仍无需唤醒词。留空=关闭（默认）。标注层通过 `WDA_EXCLUDEFROMCAPTURE` **不进截图/录屏**，模型的下一张截图不会拍到自己的标注。
 - **声学 barge-in（播报时直接说话打断）**：TTS 播报期间用更高门槛（RMS 0.055，本机实测回声峰值约 0.027）检测“抢话”，持续约 0.2 秒即停播并恢复/保持聆听，不用点黑窗或按 F9。检测期间的音频丢弃、不送识别（所以不会把自己的播报当指令执行）。可在设置里关闭（`bargeIn`，默认开；回声大的设备关掉即可）。
 - **用户接管**：操作期间移动鼠标（>18px）或按键/点击 → 自动暂停并交还控制；说“继续/恢复/继续任务/接着做”或调用 `skydive_flow_resume` 恢复。
 - **确认流**：模型可用 `confirm` 停下等确认；确认按钮（浮窗/胶囊）或语音“允许/确认/确认授权、拒绝/取消”均可答复。
@@ -29,7 +30,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.0）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.1）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
@@ -38,7 +39,7 @@ plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.0�
   package.json / locale / icon
   native/SkydiveOverlay.cs      原生 WinForms sidecar 源码：浮窗、热键、麦克风 VAD、TTS、键鼠注入、UIA 门禁、UIA 探测
   native/SkydiveOverlay.exe     已构建的 sidecar（Windows x64，随仓库提供）
-  test/engine.test.mjs          引擎单测（30 项）
+  test/engine.test.mjs          引擎单测（31 项）
   test/client.test.mjs          Client 渲染冒烟测试（5 项，不启动浏览器）
   README.md                     详细开发日志、实测记录与已知限制
 docs/
@@ -46,6 +47,7 @@ docs/
   PROGRESS.md                   2026-12-28 进度快照与“对照正版 Skydive 的差距”评估
   INSTALL.md                    给试用者的安装/安全/反馈说明
   SPEED.md                      2026-12-29 速度优化笔记：公开插件调研、耗时拆解、实测与下一步
+  research/skydive-genuine-notes.md  正版 OpenAI Skydive 调研（官方/第三方来源 + 8 条可落地建议）
 tools/
   build-native.ps1              重新编译 sidecar 并部署到 ~/.dsh-skydive-flow/bin
   package-release.ps1           生成分享包 dist\SkydiveFlow-<version>.zip
@@ -82,7 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-native.ps1
 node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
 ```
 
-当前 **35 项全部通过**（引擎 30 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本 + `--overlay-selftest` 离屏渲染；barge 检测器有反射单测。
+当前 **36 项全部通过**（引擎 31 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本 + `--overlay-selftest` 离屏渲染；barge 检测器有反射单测。
 
 ## 已知限制（务必先读）
 

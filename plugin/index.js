@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { readdir as readdirAsync } from 'node:fs/promises'
-import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand } from './engine.js'
+import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord } from './engine.js'
 import { SidecarBridge } from './sidecar.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -62,7 +62,7 @@ export function apply(ctx, config = {}) {
   }
   const settingsDir = join(homedir(), '.dsh-skydive-flow')
   const settingsFile = join(settingsDir, 'config.json')
-const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
+const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 'wakeWord', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
     'language', 'asrProvider', 'reasoningEffort', 'reflectReasoningEffort', 'visionModel', 'visionProvider', 'maxActionsPerRun', 'partialCommitMinIntervalMs']
   let savedSettings = {}
   try {
@@ -718,7 +718,10 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
         }
         return
       }
-      engine.pushPartial(text)
+      // 可选唤醒词：配置了 wakeWord 时，新指令必须以它开头；环境里别人的说话/视频声音不会被执行（停止/确认口令不受限）
+      const cmdText = stripWakeWord(text, config.wakeWord)
+      if (cmdText === null) return
+      if (cmdText) engine.pushPartial(cmdText)
     } catch (err) {
       if (ac.signal.aborted) return // 被 final 抢先：丢掉过期的 partial 结果
       if (!partialDiagLogged) {
@@ -787,15 +790,23 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
           return
         }
         // 不是“允许/拒绝”，而是另一条指令/更正：放弃待确认的旧任务，立刻作为新指令执行（不再被动等到 120 秒超时）
-        pushEvent({ kind: 'confirm_superseded', text })
+        // 配置了唤醒词时，必须是带唤醒词的新指令才能取代确认；环境人声不会。
+        const cmdText = stripWakeWord(text, config.wakeWord)
+        if (cmdText === null) { pushEvent({ kind: 'wake_ignored', text }); return }
+        if (!cmdText) return
+        pushEvent({ kind: 'confirm_superseded', text: cmdText })
         engine.stop('superseded')
         if (bridge.running) bridge.send({ cmd: 'speak_stop' })
-        sendUi({ text, state: 'deciding' })
-        void engine.pushFinal(text).catch(() => {})
+        sendUi({ text: cmdText, state: 'deciding' })
+        void engine.pushFinal(cmdText).catch(() => {})
         return
       }
-      sendUi({ text, state: 'deciding' })
-      void engine.pushFinal(text).catch(() => {})
+      // 可选唤醒词门控：只有以 wakeWord 开头的新指令才会执行（停止、允许/拒绝、继续等控制口令在上面已处理）
+      const cmdText = stripWakeWord(text, config.wakeWord)
+      if (cmdText === null) { pushEvent({ kind: 'wake_ignored', text }); return }
+      if (!cmdText) return
+      sendUi({ text: cmdText, state: 'deciding' })
+      void engine.pushFinal(cmdText).catch(() => {})
     } catch (err) {
       pushEvent({ kind: 'error', message: '语音识别失败：' + clampModelError(err) })
     }
@@ -1232,7 +1243,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
       }), 'skydive-flow tool resume')
       ctx.effect(() => registerTool({
         name: 'skydive_flow_settings',
-        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、bargeIn（播报时可直接说话打断，默认开；回声大的设备可关）、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
+        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、bargeIn（播报时可直接说话打断，默认开；回声大的设备可关）、wakeWord（可选唤醒词：设置后只有以它开头的新语音指令才执行，防会议/视频人声；停止、允许/拒绝、继续不受限；留空=关闭）、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
         parameters: {
           type: 'object',
           properties: {
