@@ -390,3 +390,16 @@ node --test plugin/test/engine.test.mjs
   风险：Acoustic Cascade（未经同行评审）称会议音频 2.6s 触发打开网页，正版无公开声纹校验 → 我们的连续聆听同样有环境人声/注入风险；
   本次用“可选唤醒词”缓解（默认关闭），更彻底需声纹/回声消除/场景模式。系统卡细节见笔记（deploymentsafety.openai.com/gpt-6-1-terra/skydive）。
 - 单测增至 **36 项**（引擎 31 + Client 渲染 5）。
+
+## 借鉴 DSH 内置 CUA：受保护应用（2026-12-29，v0.2.2）
+
+- 读了 DSH 内置「自动电脑操作」（CUA）的官方文档与本机 `dsh-cua-windows` README，笔记在 `../docs/research/dsh-cua-notes.md`。
+  CUA 的核心设计：按应用授权（会话/记住，拒绝可撤销）、窗口级无障碍树 + 元素 ID、窗口级截图、后台窗口消息优先 + 系统输入需前台且受安静间隔/审批约束、
+  drag/toggleMouse/paste 等完整动作、窗口活动 watch → 下一次模型请求前提醒用户动过该窗口。
+- 本次先借鉴“只操作已授权应用”的思想，加**应用级保护**（sidecar `Actions`）：
+  - 默认拒绝向以下窗口注入 `type/key/click/scroll`：KeePass、KeePassXC、1Password、Bitwarden、LastPass、Dashlane、Keeper、EnPass、RoboForm、LogonUI、consent、CredentialUIBroker、LockApp。
+  - 设置 `protectedApps`（逗号/分号/空格分隔进程名，`.exe` 可有可无）可追加；Host 在 sidecar hello 与设置变更时发 `{"cmd":"protected_apps","apps":"..."}`。
+  - 判定：`type/key` 看前台窗口（`GetForegroundWindow`→PID→进程名）；`click` 看目标点窗口（`WindowFromPoint`）；`scroll` 看光标下窗口；`move/window/launch/overlay` 不注入内容、不拦。
+  - 命中抛错「检测到受保护应用「xxx」，已阻止 click 操作」并记录为动作失败；浏览器里的网页版密码管理器进程是浏览器本身，无法按进程拦截（靠确认/密码框焦点拦截）。
+  - 反射单测：KeePass/1Password/Bitwarden/LastPass/LogonUI 命中、msedge/notepad/WeChat 不命中；追加 `notepad, Calc.exe；微信` 后均命中（含大小写、`.exe`、中文）；清空后 restores。
+- 未做（下一步候选，详见 `docs/research/dsh-cua-notes.md` §5）：UIA 元素级 ref、drag/paste/toggleMouse、窗口级截图与坐标映射、输入安静间隔、窗口活动提醒、按应用授权弹窗。

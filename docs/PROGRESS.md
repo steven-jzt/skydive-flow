@@ -4,7 +4,7 @@
 
 ## 1. 当前状态
 
-- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.1 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.2 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
 - 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
 - 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
 - 自动化测试：**36 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 31 项 + Client 渲染 5 项。
@@ -14,6 +14,7 @@
 - 停止与识别兜底（2026-12-29 凌晨，v0.1.3）：`isStopCommand` 容忍“停止，停。/停一下/停下来”等；**控制语音（停止/允许/拒绝/继续）被 partial 处理后，同一句 final 不再送模型**；语音停止同时关闭聆听（避免点黑窗被反向切掉的错位）；VAD 静音判定回到 600ms、最短语音 250ms（减少半句/空识别）；final 为空重试一次 + 同句 partial 兜底；可选 `asrProvider` / `language` 设置（默认跟随 DSH；本机云端 deepseek-asr 约 0.65s、本地 sensevoice-local 约 3s，默认不改）；diag 显示 STT provider。
 - 夜间推进（2026-12-29 凌晨，v0.2.0）：**屏幕叠加指导层**（`point/circle/arrow/label/clear`；全屏置顶、鼠标穿透、不抢焦点；红圈白描边 + 深色文字气泡；离屏 `--overlay-selftest` 渲染 PNG + 实屏模型标注截图验证；状态类动作/clear/F10/停止自动清除）；**声学 barge-in**（播报期间高门槛 RMS 0.055、约 200ms 抢话检测 → 停播并恢复聆听；检测期音频丢弃防自触发；`bargeIn` 设置默认开，侧栏/设置面板可关；BargeDetector 经反射单测：回声 0.027×50 帧不触发、0.10×2 帧触发、单帧尖峰/交替噪声不触发）。详见 [SPEED.md](SPEED.md) 与 ARCHITECTURE §24。
 - 夜间推进续（v0.2.1）：`skydive_flow_overlay` 工具（直接画/清标注）；**标注不进截图**（`WDA_EXCLUDEFROMCAPTURE`，CopyFromScreen 实测截图中看不到标注）；可选**唤醒词门控**（`wakeWord`：只有以它开头的新指令才执行，停止/允许/拒绝/继续不受限；实测无唤醒词的“打开记事本”被 `wake_ignored`、带“小天”的指令被去掉前缀后执行）；正版调研笔记 [research/skydive-genuine-notes.md](research/skydive-genuine-notes.md)。
+- 借鉴 DSH CUA（v0.2.2）：新增 `protectedApps` 应用级拦截（默认 KeePass/1Password/Bitwarden/LastPass/Dashlane/Keeper/EnPass/RoboForm + LogonUI/consent/CredentialUIBroker/LockApp；type/key 看前台、click 看 WindowFromPoint、scroll 看光标窗口；可追加进程名；反射测试通过）；调研笔记 [research/dsh-cua-notes.md](research/dsh-cua-notes.md)（CUA 的按应用授权、窗口级无障碍树+元素 ref、窗口截图、后台消息优先 vs 系统输入、输入安静间隔、窗口 watch 提醒等）。
 - 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径。
 - 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
 

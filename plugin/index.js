@@ -62,7 +62,7 @@ export function apply(ctx, config = {}) {
   }
   const settingsDir = join(homedir(), '.dsh-skydive-flow')
   const settingsFile = join(settingsDir, 'config.json')
-const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 'wakeWord', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
+const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 'wakeWord', 'protectedApps', 'reflectTimeoutMs', 'maxVisualSteps', 'earlyMinChars', 'earlyActionPattern',
     'language', 'asrProvider', 'reasoningEffort', 'reflectReasoningEffort', 'visionModel', 'visionProvider', 'maxActionsPerRun', 'partialCommitMinIntervalMs']
   let savedSettings = {}
   try {
@@ -819,6 +819,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
         log('sidecar ready', JSON.stringify(msg.screen || {}))
         pushEvent({ kind: 'sidecar_ready', screen: msg.screen || null })
         try { bridge.send({ cmd: 'barge_in', on: config.bargeIn !== false }) } catch { /* ignore */ }
+        try { bridge.send({ cmd: 'protected_apps', apps: String(config.protectedApps || '') }) } catch { /* ignore */ }
         break
       case 'audio':
         lastFinalUtt = Math.max(lastFinalUtt, Number(msg.utt ?? 0) || 0)
@@ -918,6 +919,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
     if ('maxActionsPerRun' in applied) engine.config.maxActionsPerRun = Math.max(1, Number(config.maxActionsPerRun) || 80)
     if ('reflect' in applied) engine._reflectFn = config.reflect === true ? reflectRun : null
     if ('bargeIn' in applied && bridge.running) bridge.send({ cmd: 'barge_in', on: config.bargeIn !== false })
+    if ('protectedApps' in applied && bridge.running) bridge.send({ cmd: 'protected_apps', apps: String(config.protectedApps || '') })
     savedSettings = { ...savedSettings, ...applied }
     try {
       mkdirSync(settingsDir, { recursive: true })
@@ -1243,7 +1245,7 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
       }), 'skydive-flow tool resume')
       ctx.effect(() => registerTool({
         name: 'skydive_flow_settings',
-        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、bargeIn（播报时可直接说话打断，默认开；回声大的设备可关）、wakeWord（可选唤醒词：设置后只有以它开头的新语音指令才执行，防会议/视频人声；停止、允许/拒绝、继续不受限；留空=关闭）、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
+        description: '查看/修改并持久化 Skydive Flow 设置（保存到 ~/.dsh-skydive-flow/config.json）。可设置：tts、partialAsr、reflect、safetyGate、bargeIn（播报时可直接说话打断，默认开；回声大的设备可关）、wakeWord（可选唤醒词：设置后只有以它开头的新语音指令才执行，防会议/视频人声；停止、允许/拒绝、继续不受限；留空=关闭）、protectedApps（额外受保护应用进程名，逗号分隔；命中时 type/key/click/scroll 直接被拒绝，默认内置 KeePass/1Password/Bitwarden/LastPass/LogonUI 等）、reflectTimeoutMs、maxVisualSteps、earlyMinChars、earlyActionPattern、visionModel、visionProvider、maxActionsPerRun、asrProvider（语音转写 provider：留空=跟随 DSH，如 deepseek-asr 或 sensevoice-local）、language（识别语言提示，如 zh）等。不传 set 时返回当前设置。',
         parameters: {
           type: 'object',
           properties: {

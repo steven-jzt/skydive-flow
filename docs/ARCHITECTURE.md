@@ -365,3 +365,13 @@ sidecar → Host：
 - `docs/research/skydive-genuine-notes.md`：子代理产出（241 行；官方/第三方来源 + 未核实项 + 8 条建议）。关键提醒：正版默认不语音播报；
   官方无 ms/帧率/token 数据；系统卡两级安全检查与红队复现；Acoustic Cascade 外部语音注入（未同行评审）；标注应抓屏隔离。
 - 单测 36 项（引擎 31 + Client 5）。
+
+## 26. 借鉴 DSH 内置 CUA（v0.2.2）：受保护应用拦截
+
+- 调研笔记 `docs/research/dsh-cua-notes.md`（官方 api-docs / guide computer-use-mcp / 本机 `dsh-cua-windows` README / cordis_inspect 服务目录）。
+- sidecar `Actions.BlockedByProtectedApp(kind, a)` + `IsProtectedProcess` / `SetProtectedApps`：
+  BuiltinProtectedApps（keepass, keepassxc, 1password, bitwarden, lastpass, dashlane, keeper, enpass, roboform, logonui, consent, credentialuibroker, lockapp）
+  + 设置 extra；type/key → 前台窗口进程；click → NormX/NormY 目标点的 `WindowFromPoint` 进程；scroll → 光标下窗口进程；其它动作不拦。
+  命中 → 抛异常（动作失败）；`Win32` 增 `GetWindowThreadProcessId`、`WindowFromPoint`。
+- Host：设置 `protectedApps`（字符串）追加名单，hello 与 persistSettings 时发 `{"cmd":"protected_apps","apps":"..."}`；sidecar `HandleCommand` 调 `Actions.SetProtectedApps`。
+- 反射单测见 plugin/README；JS 测试仍 36 项。

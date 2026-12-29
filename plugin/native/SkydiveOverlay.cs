@@ -127,6 +127,8 @@ namespace SkydiveFlow
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
         [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
         [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
@@ -275,9 +277,82 @@ namespace SkydiveFlow
             }
         }
 
+        // ---------------- 应用级保护（借鉴 DSH 内置 CUA 的“只操作已授权应用”） ----------------
+        // 密码管理器、Windows 登录/授权界面的窗口一律不做键鼠注入；额外名单可由设置 protectedApps 追加（逗号分隔进程名）。
+        static readonly string[] BuiltinProtectedApps = new string[] { "keepass", "keepassxc", "1password", "bitwarden", "lastpass", "dashlane", "keeper", "enpass", "roboform", "logonui", "consent", "credentialuibroker", "lockapp" };
+        static volatile string[] ExtraProtectedApps = new string[0];
+        static string NormalizeProcessName(string s)
+        {
+            string n = (s ?? "").Trim().ToLowerInvariant();
+            if (n.EndsWith(".exe")) n = n.Substring(0, n.Length - 4);
+            return n;
+        }
+        public static void SetProtectedApps(string csv)
+        {
+            var list = new List<string>();
+            if (!string.IsNullOrEmpty(csv))
+            {
+                foreach (string part in csv.Split(new char[] { ',', ';', '，', '；', ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string n = NormalizeProcessName(part);
+                    if (n.Length > 0) list.Add(n);
+                }
+            }
+            ExtraProtectedApps = list.ToArray();
+        }
+        public static bool IsProtectedProcess(string processName)
+        {
+            string n = NormalizeProcessName(processName);
+            if (n.Length == 0) return false;
+            for (int i = 0; i < BuiltinProtectedApps.Length; i++) if (BuiltinProtectedApps[i] == n) return true;
+            string[] extra = ExtraProtectedApps;
+            for (int i = 0; i < extra.Length; i++) if (extra[i] == n) return true;
+            return false;
+        }
+        static string ProcessNameOfWindow(IntPtr hwnd)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return null;
+                uint pid;
+                Win32.GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == 0) return null;
+                using (var p = System.Diagnostics.Process.GetProcessById((int)pid)) return p.ProcessName;
+            }
+            catch { return null; }
+        }
+        static string ProtectedName(string processName)
+        {
+            return IsProtectedProcess(processName) ? NormalizeProcessName(processName) : null;
+        }
+        /// <summary>type/key 看前台窗口；click 看目标点的窗口；scroll 看光标下的窗口；move/window/launch 不注入内容不拦。</summary>
+        static string BlockedByProtectedApp(string kind, Dictionary<string, object> a)
+        {
+            try
+            {
+                if (kind == "type" || kind == "key") return ProtectedName(ProcessNameOfWindow(Win32.GetForegroundWindow()));
+                if (kind == "click")
+                {
+                    int px = Win32.NormX(Bridge.Num(a, "x"));
+                    int py = Win32.NormY(Bridge.Num(a, "y"));
+                    return ProtectedName(ProcessNameOfWindow(Win32.WindowFromPoint(new Win32.POINT { X = px, Y = py })));
+                }
+                if (kind == "scroll")
+                {
+                    Win32.POINT c;
+                    Win32.GetCursorPos(out c);
+                    return ProtectedName(ProcessNameOfWindow(Win32.WindowFromPoint(c)));
+                }
+                return null;
+            }
+            catch { return null; }
+        }
+
         public static void Execute(Dictionary<string, object> a)
         {
             string kind = Bridge.Str(a, "kind");
+            string protectedApp = BlockedByProtectedApp(kind, a);
+            if (protectedApp != null) throw new Exception("检测到受保护应用「" + protectedApp + "」，已阻止 " + kind + " 操作");
             if (kind == "type" || kind == "key")
             {
                 if (IsPasswordFocused()) throw new Exception("检测到焦点在密码/敏感输入框，已阻止键盘输入");
@@ -1771,6 +1846,11 @@ namespace SkydiveFlow
             if (cmd == "overlay_clear")
             {
                 form.Invoke(new Action(delegate { form.ClearOverlay(); }));
+                return;
+            }
+            if (cmd == "protected_apps")
+            {
+                Actions.SetProtectedApps(Bridge.Str(d, "apps", ""));
                 return;
             }
             if (cmd == "capture_frame")

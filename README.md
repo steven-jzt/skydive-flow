@@ -6,7 +6,7 @@
 
 **下载试用（给朋友）**：打开 [Releases](https://github.com/steven-jzt/skydive-flow/releases) 下载最新的 `SkydiveFlow-<版本>.zip` → 完整解压 → 双击 `install.cmd` → 按脚本提示在 DSH 里添加插件。详细步骤、安全与隐私、FAQ 见 [docs/INSTALL.md](docs/INSTALL.md)。
 
-> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。
+> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。v0.2.2 借鉴 DSH 内置 CUA 的“按应用授权”思路，加入**受保护应用拦截**（`protectedApps`）与调研笔记 [docs/research/dsh-cua-notes.md](docs/research/dsh-cua-notes.md)。
 
 ## 它能做什么
 
@@ -20,6 +20,7 @@
 - **屏幕指导 / 标注**：`point x y [说明]`、`circle x y [说明]` / `circle x1 y1 x2 y2`、`arrow x1 y1 x2 y2`、`label x y 文本`、`clear`。标注画在全屏置顶、**鼠标穿透、不抢焦点**的透明叠加层上（红圈+白描边、深色文字气泡），只显示、不注入键鼠；“教我/在哪里/指给我看”这类请求会用标注指位置 + 一句说明，不替你点。真正执行点击/输入/按键/滚动/窗口/启动时自动清除标注，`clear`、F10、语音“停止”、急停也会清。
 - 也可以直接调用工具 **`skydive_flow_overlay`**（op=point|circle|arrow|label|clear）画/清除同样的标注；不移动鼠标、不点击。
 - **可选唤醒词（`wakeWord`）**：在设置里设一个唤醒词（如 `小天`）后，连续聆听中**只有以它开头的新语音指令才会执行**，会议/视频/旁人说话会被忽略（`wake_ignored` 事件）；“停止、允许、拒绝、继续”等控制口令仍无需唤醒词。留空=关闭（默认）。标注层通过 `WDA_EXCLUDEFROMCAPTURE` **不进截图/录屏**，模型的下一张截图不会拍到自己的标注。
+- **受保护应用（`protectedApps`，v0.2.2，借鉴 DSH CUA）**：对密码管理器（KeePass/1Password/Bitwarden/LastPass/Dashlane/Keeper/EnPass/RoboForm）和 Windows 登录/授权界面（LogonUI/consent/CredentialUIBroker/LockApp）的窗口**直接拒绝注入键鼠**；可在设置里追加自己的进程名（逗号分隔）。`type/key` 看前台窗口、`click` 看点击点命中的窗口、`scroll` 看光标下窗口。局限：浏览器里的网页版密码管理器进程是浏览器本身，无法按进程区分。
 - **声学 barge-in（播报时直接说话打断）**：TTS 播报期间用更高门槛（RMS 0.055，本机实测回声峰值约 0.027）检测“抢话”，持续约 0.2 秒即停播并恢复/保持聆听，不用点黑窗或按 F9。检测期间的音频丢弃、不送识别（所以不会把自己的播报当指令执行）。可在设置里关闭（`bargeIn`，默认开；回声大的设备关掉即可）。
 - **用户接管**：操作期间移动鼠标（>18px）或按键/点击 → 自动暂停并交还控制；说“继续/恢复/继续任务/接着做”或调用 `skydive_flow_resume` 恢复。
 - **确认流**：模型可用 `confirm` 停下等确认；确认按钮（浮窗/胶囊）或语音“允许/确认/确认授权、拒绝/取消”均可答复。
@@ -30,7 +31,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.1）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.2）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
@@ -48,6 +49,7 @@ docs/
   INSTALL.md                    给试用者的安装/安全/反馈说明
   SPEED.md                      2026-12-29 速度优化笔记：公开插件调研、耗时拆解、实测与下一步
   research/skydive-genuine-notes.md  正版 OpenAI Skydive 调研（官方/第三方来源 + 8 条可落地建议）
+  research/dsh-cua-notes.md      DSH 内置自动电脑操作（CUA）调研：设计亮点、对比、可借鉴项
 tools/
   build-native.ps1              重新编译 sidecar 并部署到 ~/.dsh-skydive-flow/bin
   package-release.ps1           生成分享包 dist\SkydiveFlow-<version>.zip
