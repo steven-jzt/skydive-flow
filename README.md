@@ -6,7 +6,7 @@
 
 **下载试用（给朋友）**：打开 [Releases](https://github.com/steven-jzt/skydive-flow/releases) 下载最新的 `SkydiveFlow-<版本>.zip` → 完整解压 → 双击 `install.cmd` → 按脚本提示在 DSH 里添加插件。详细步骤、安全与隐私、FAQ 见 [docs/INSTALL.md](docs/INSTALL.md)。
 
-> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。v0.2.2 借鉴 DSH 内置 CUA 的“按应用授权”思路，加入**受保护应用拦截**（`protectedApps`）与调研笔记 [docs/research/dsh-cua-notes.md](docs/research/dsh-cua-notes.md)。
+> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。v0.2.2 借鉴 DSH 内置 CUA 的“按应用授权”思路，加入**受保护应用拦截**（`protectedApps`）与调研笔记 [docs/research/dsh-cua-notes.md](docs/research/dsh-cua-notes.md)。v0.2.3 修正“最小化桌面”只收当前最上层窗口，新增**恢复刚刚最小化的窗口**（`window restore_last`）与“只说不做却声称完成”的自动校验。
 
 ## 它能做什么
 
@@ -14,13 +14,16 @@
 - **边说边做**：语音稳定到一定长度且含动作词时提前执行；执行期间可继续补充/改口（转向时保留已完成步骤）。
 - **多步任务**：模型输出 `look` 后自动重新抓取截图、携带“已执行动作 + 上一轮备注”继续决策（默认最多 4 轮，可在设置里调 1–8）。
 - **随时打断**：F10 / 胶囊「急停」/ 语音“停止、取消、停、急停”；TTS 播报中单击浮窗或按 F9 会打断播报并保持/开启聆听。
-- **本地即时指令（不调模型、不抓图）**：把当前窗口最小化/最大化/还原、显示桌面、鼠标移到屏幕中央/四角、“打开记事本/微信/浏览器/QQ…”（本地开始菜单/桌面快捷方式索引，叫不准自动交回模型）、“你好/谢谢”等简单寒暄。实测首 token 0ms、首动作 4–82ms、完成 0.1–0.3 秒；必须问模型的任务首 token 约 1.3–1.4 秒（模型自身耗时，见 [docs/SPEED.md](docs/SPEED.md)）。
+- **本地即时指令（不调模型、不抓图）**：把当前窗口最小化/最大化/还原、恢复刚刚最小化的窗口、显示桌面、鼠标移到屏幕中央/四角、“打开记事本/微信/浏览器/QQ…”（本地开始菜单/桌面快捷方式索引，叫不准自动交回模型）、“你好/谢谢”等简单寒暄。实测首 token 0ms、首动作 4–82ms、完成 0.1–0.3 秒；必须问模型的任务首 token 约 1.3–1.4 秒（模型自身耗时，见 [docs/SPEED.md](docs/SPEED.md)）。
 - **时延观测**：`skydive_flow_status` 显示最近一次“触发 → 首 token（instant/model）→ 首动作 → 完成”；事件流有 `metric` 事件（prepare / ttft / instant / act）。
 - **停止口令更可靠**：说“停止，停。”“停一下”“停下来吧”“算了”“别动了”都会直接停止，**停止的同时关闭聆听**回到待命（下次点黑窗/F9 是重新开始聆听，不会再出现“点了反而关掉”的错位）；partial 阶段已处理的停止/允许/拒绝/继续不会被 final 重复提交给模型；整句识别为空时重试一次并用同句 partial 兜底；`skydive_flow_diag` 显示 DSH 当前语音转写 provider。
 - **屏幕指导 / 标注**：`point x y [说明]`、`circle x y [说明]` / `circle x1 y1 x2 y2`、`arrow x1 y1 x2 y2`、`label x y 文本`、`clear`。标注画在全屏置顶、**鼠标穿透、不抢焦点**的透明叠加层上（红圈+白描边、深色文字气泡），只显示、不注入键鼠；“教我/在哪里/指给我看”这类请求会用标注指位置 + 一句说明，不替你点。真正执行点击/输入/按键/滚动/窗口/启动时自动清除标注，`clear`、F10、语音“停止”、急停也会清。
 - 也可以直接调用工具 **`skydive_flow_overlay`**（op=point|circle|arrow|label|clear）画/清除同样的标注；不移动鼠标、不点击。
 - **可选唤醒词（`wakeWord`）**：在设置里设一个唤醒词（如 `小天`）后，连续聆听中**只有以它开头的新语音指令才会执行**，会议/视频/旁人说话会被忽略（`wake_ignored` 事件）；“停止、允许、拒绝、继续”等控制口令仍无需唤醒词。留空=关闭（默认）。标注层通过 `WDA_EXCLUDEFROMCAPTURE` **不进截图/录屏**，模型的下一张截图不会拍到自己的标注。
 - **受保护应用（`protectedApps`，v0.2.2，借鉴 DSH CUA）**：对密码管理器（KeePass/1Password/Bitwarden/LastPass/Dashlane/Keeper/EnPass/RoboForm）和 Windows 登录/授权界面（LogonUI/consent/CredentialUIBroker/LockApp）的窗口**直接拒绝注入键鼠**；可在设置里追加自己的进程名（逗号分隔）。`type/key` 看前台窗口、`click` 看点击点命中的窗口、`scroll` 看光标下窗口。局限：浏览器里的网页版密码管理器进程是浏览器本身，无法按进程区分。
+- **“最小化桌面/最上层窗口”只最小化当前前台窗口（v0.2.3）**：`最小化桌面`、`把桌面最小化`、`把最上面的窗口最小化`、`最小化最上层窗口` 等本地即时执行 `window minimize`（只收当前前台那一个）。`显示桌面`、`最小化所有窗口`、`收起全部窗口` 才是 Win+D（收起全部）。提示词也写清了区别，避免模型按“显示桌面”理解而把全部窗口都收掉，或误用 `win+shift+m`（那是恢复已最小化窗口）。
+- **恢复刚刚最小化的窗口（v0.2.3）**：`把刚刚最小化的界面打开`、`打开刚才最小化的窗口`、`把刚才的窗口恢复`、`把刚刚最小化的那个窗口重新打开` 等本地即时执行 `window restore_last`。sidecar 用 `WinEventHook` 跟踪最近被最小化的窗口句柄，精确恢复那一个并激活到前台（实测：“最小化当前窗口” → `window restore_last -> hwnd 265194 fg=265194`）；ASR 把“窗口”识别成“窗/创”的残句（如“最小化的创。”）也按“恢复上一个最小化窗口”处理。明确要求“恢复所有最小化窗口/把所有最小化的窗口都打开”才用 `key win+shift+m`。
+- **禁止“只说不做却声称完成”（v0.2.3）**：明确的动作请求若这一轮**没有执行任何实际桌面动作**（只有 say/overlay 不算），而回复声称“已最小化/已打开/已完成…”，会先自动纠正并重试一次（提示模型直接执行）；重试后仍只说不做，就把回复改成实话（“我没有实际执行任何桌面操作…”）并覆盖错误播报，事件里记 `claim_blocked` / `claim_retry` / `claim_corrected`。
 - **声学 barge-in（播报时直接说话打断）**：TTS 播报期间用更高门槛（RMS 0.055，本机实测回声峰值约 0.027）检测“抢话”，持续约 0.2 秒即停播并恢复/保持聆听，不用点黑窗或按 F9。检测期间的音频丢弃、不送识别（所以不会把自己的播报当指令执行）。可在设置里关闭（`bargeIn`，默认开；回声大的设备关掉即可）。
 - **用户接管**：操作期间移动鼠标（>18px）或按键/点击 → 自动暂停并交还控制；说“继续/恢复/继续任务/接着做”或调用 `skydive_flow_resume` 恢复。
 - **确认流**：模型可用 `confirm` 停下等确认；确认按钮（浮窗/胶囊）或语音“允许/确认/确认授权、拒绝/取消”均可答复。
@@ -31,7 +34,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.2）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.3）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板
@@ -40,7 +43,7 @@ plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.2�
   package.json / locale / icon
   native/SkydiveOverlay.cs      原生 WinForms sidecar 源码：浮窗、热键、麦克风 VAD、TTS、键鼠注入、UIA 门禁、UIA 探测
   native/SkydiveOverlay.exe     已构建的 sidecar（Windows x64，随仓库提供）
-  test/engine.test.mjs          引擎单测（31 项）
+  test/engine.test.mjs          引擎单测（33 项）
   test/client.test.mjs          Client 渲染冒烟测试（5 项，不启动浏览器）
   README.md                     详细开发日志、实测记录与已知限制
 docs/
@@ -86,7 +89,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build-native.ps1
 node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs
 ```
 
-当前 **36 项全部通过**（引擎 31 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本 + `--overlay-selftest` 离屏渲染；barge 检测器有反射单测。
+当前 **39 项全部通过**（引擎 34 + Client 渲染 5）。JS 语法自检：`node --check plugin/index.js` 等。C# sidecar 没有自动化测试，靠编译 + 手动冒烟脚本 + `--overlay-selftest` 离屏渲染 + 真实“最小化→恢复”回归；barge 检测器与受保护应用匹配有反射单测。
 
 ## 已知限制（务必先读）
 

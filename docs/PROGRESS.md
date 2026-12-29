@@ -4,10 +4,10 @@
 
 ## 1. 当前状态
 
-- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.2 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.3 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
 - 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
 - 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
-- 自动化测试：**36 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 31 项 + Client 渲染 5 项。
+- 自动化测试：**39 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 34 项 + Client 渲染 5 项。
 - 分享试用包：`tools\package-release.ps1` 生成 `dist\SkydiveFlow-<版本>.zip`（插件 + 预编译 sidecar + `install.cmd`/`uninstall.cmd` + [INSTALL.md](INSTALL.md)）。安装脚本会复制插件到 `%LOCALAPPDATA%\SkydiveFlow\plugin`、检查 DSH 环境并打开该目录；**最后一步“在 DSH 里添加插件/启用”仍需在 DSH 内完成**（脚本不改 profile）。
 - 速度优化（2026-12-29）：本地即时指令（窗口最小化/最大化/还原、显示桌面、鼠标锚点、应用启动、寒暄）、后台应用索引、即时指令跳过抓屏、更早的 partial/静音判定、模型信息缓存、时延指标。详见 [SPEED.md](SPEED.md)。
 - 确认态修复（2026-12-29 凌晨，v0.1.2）：确认状态下的“新指令/更正”不再被忽略（停止旧待确认任务并以新文本重跑）；任何渠道回答确认后立刻停 TTS；确认提示朗读截断；final 转写优先（abort 过期 partial）；新增 `audio` / `confirm_answer` / `confirm_superseded` 事件与 ASR `tookMs` 计时。
@@ -15,7 +15,9 @@
 - 夜间推进（2026-12-29 凌晨，v0.2.0）：**屏幕叠加指导层**（`point/circle/arrow/label/clear`；全屏置顶、鼠标穿透、不抢焦点；红圈白描边 + 深色文字气泡；离屏 `--overlay-selftest` 渲染 PNG + 实屏模型标注截图验证；状态类动作/clear/F10/停止自动清除）；**声学 barge-in**（播报期间高门槛 RMS 0.055、约 200ms 抢话检测 → 停播并恢复聆听；检测期音频丢弃防自触发；`bargeIn` 设置默认开，侧栏/设置面板可关；BargeDetector 经反射单测：回声 0.027×50 帧不触发、0.10×2 帧触发、单帧尖峰/交替噪声不触发）。详见 [SPEED.md](SPEED.md) 与 ARCHITECTURE §24。
 - 夜间推进续（v0.2.1）：`skydive_flow_overlay` 工具（直接画/清标注）；**标注不进截图**（`WDA_EXCLUDEFROMCAPTURE`，CopyFromScreen 实测截图中看不到标注）；可选**唤醒词门控**（`wakeWord`：只有以它开头的新指令才执行，停止/允许/拒绝/继续不受限；实测无唤醒词的“打开记事本”被 `wake_ignored`、带“小天”的指令被去掉前缀后执行）；正版调研笔记 [research/skydive-genuine-notes.md](research/skydive-genuine-notes.md)。
 - 借鉴 DSH CUA（v0.2.2）：新增 `protectedApps` 应用级拦截（默认 KeePass/1Password/Bitwarden/LastPass/Dashlane/Keeper/EnPass/RoboForm + LogonUI/consent/CredentialUIBroker/LockApp；type/key 看前台、click 看 WindowFromPoint、scroll 看光标窗口；可追加进程名；反射测试通过）；调研笔记 [research/dsh-cua-notes.md](research/dsh-cua-notes.md)（CUA 的按应用授权、窗口级无障碍树+元素 ref、窗口截图、后台消息优先 vs 系统输入、输入安静间隔、窗口 watch 提醒等）。
-- 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径。
+- 用户反馈“最小化桌面把全部窗口都最小化了 / 它不听指令而且在骗我”（v0.2.3）：根因是“最小化桌面”未走本地即时指令 → 模型按“显示桌面”执行了 Win+D；“已最小化”那句回复没有执行任何动作。修复：`最小化桌面/把桌面最小化/把最上面的窗口最小化/最小化最上层窗口` → 本地即时 `window minimize`（仅当前前台窗口）；`显示桌面/最小化所有窗口/收起全部窗口` 才用 `key win+d`；提示词新增规则 13–16（禁止谎报完成、直接命令要执行不要只讲解、window minimize 与 win+d 的区别、win+shift+m 是恢复而非最小化、恢复上次最小化用 `window restore_last`）；Host 增加“只说不做却声称完成”校验：明确动作请求且零实际动作（say/overlay 不算）却声称完成 → 自动纠偏重试一次，仍失败则改回复为实话并覆盖播报（`claim_blocked`/`claim_retry`/`claim_corrected` 事件）。
+- 用户反馈“最小化当前界面后，把刚刚最小化的界面打开做不到第二步”（v0.2.3）：新增本地即时恢复：`把刚刚最小化的界面打开 / 打开刚才最小化的窗口 / 把刚才的窗口恢复 / 把刚刚最小化的那个窗口重新打开` 以及省略动词的 `把刚刚最小化的窗口 / 最小化的窗/创` → `window restore_last`（`恢复所有最小化窗口 / 把所有最小化的窗口都打开` 才 `key win+shift+m`）。sidecar 用 `WinEventHook(EVENT_SYSTEM_MINIMIZESTART)` 跟踪最近被最小化的窗口句柄，`window minimize`/`key win+d` 也显式记录；`window restore_last` 恢复最近那个窗口并在 UI 线程用 `AttachThreadInput` + `SetForegroundWindow`/`SetFocus` 激活（`SwitchToThisWindow` 兜底）。实测 10:05：`最小化当前窗口` → `window minimize -> hwnd 265194`；`把刚刚最小化的界面打开` → `window restore_last -> hwnd 265194 fg=265194`；另用临时测试窗口验证 hook 跟踪手动最小化并恢复到前台（`restore_last -> hwnd 2431748 fg=2431748`）。单测 39 项。
+- 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径、`window minimize` 只收当前前台窗口、`window restore_last` 恢复刚刚最小化的窗口并回到前台。
 - 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
 
 ## 2. 已完成能力

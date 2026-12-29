@@ -10,7 +10,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { existsSync, mkdirSync, copyFileSync, statSync, readFileSync, writeFileSync, readdirSync } from 'node:fs'
 import { readdir as readdirAsync } from 'node:fs/promises'
-import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord } from './engine.js'
+import { SkydiveFlow, assessRisk, looksLikeMessageInput, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord, looksLikeActionRequest, looksLikeCompletionClaim } from './engine.js'
 import { SidecarBridge } from './sidecar.js'
 
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
@@ -52,6 +52,10 @@ const SYSTEM_PROMPT = [
   '10. 拿不准用户是不是在要求操作电脑时，按对话处理（只 say）；不要为了试探而执行任何桌面动作。',
   '11. “怎么做/在哪里/教我/演示给我看”这类请求是指导模式：只用 point/circle/arrow/label 在屏幕上把要点的位置标出来（坐标 0..1000），再 say 一句简短说明，然后 done；不要替用户点击或输入（除非用户明确说“你帮我做”）。开始一段新讲解时先输出 clear。用户说“清除标注”时输出 clear。',
   '12. point/circle/arrow/label/clear 只是屏幕叠加标注：不会移动鼠标、不会点击、不需要 confirm；不要用它们假装已经执行了操作。',
+  '13. 绝对不要谎报完成：如果你这一轮没有实际执行任何 click/type/key/scroll/window/launch 等动作，就不能说“已最小化/已打开/已关闭/已移动/已完成/搞定了”。只能如实说没有执行，或说明你只给了操作说明。',
+  '14. 用户直接下命令（“最小化/最大化/关闭/打开/移动/点击/输入…”等）时，直接输出对应动作去执行；只有用户明确问“怎么做/教我/在哪里/指给我看/演示给我看”时，才用 point/circle/arrow/label 讲解而不动手。',
+  '15. `window minimize` 只最小化当前最上层（前台）窗口；“把最上层/当前/桌面上的窗口最小化”或口语“最小化桌面”都用 `window minimize`。`key win+d` / “显示桌面”会收起所有窗口，只有用户明确说“显示桌面/最小化所有窗口/收起全部窗口”时才用。`win+shift+m` 是“恢复已最小化的窗口”，不是最小化，最小化相关请求不要用它。',
+  '16. 用户说“把刚刚/刚才最小化的窗口（界面）打开/恢复/重新打开”时，用 `window restore_last`（精确恢复最近一次被最小化的那个窗口）；不要用 `window restore`（那只还原当前前台窗口），也不要用 `win+shift+m`（会恢复所有最小化窗口）。只有用户明确要求“恢复所有最小化窗口”时才用 `key win+shift+m`。',
 ].join('\n')
 
 function clampModelError(err) { return String(err?.message ?? err) }
@@ -555,10 +559,44 @@ const SETTINGS_KEYS = ['tts', 'partialAsr', 'reflect', 'safetyGate', 'bargeIn', 
     if (bridge.running) bridge.send({ cmd: 'ui', ...patch })
   }
 
+  // “只说不做却声称完成”校验：明确的动作请求若没执行任何实际桌面动作（只有 say/overlay 不算），
+  // 而回复声称已完成 → 先自动纠偏重试一次（提示它直接执行）；纠偏后仍只说不做 → 把回复改成实话并覆盖错误播报。
+  let lastClaimRetry = { goal: '', at: 0 }
+  const EFFECTIVE_ACTION_KINDS = new Set(['click', 'move', 'type', 'key', 'scroll', 'window', 'launch', 'drag'])
+  function enforceHonestCompletion(ev) {
+    if (ev.cancelled || ev.early) return
+    const acted = (engine.actions || []).some((a) => EFFECTIVE_ACTION_KINDS.has(a.kind))
+    if (acted) { lastClaimRetry = { goal: '', at: 0 }; return }
+    const goal = String(engine.goal || '')
+    if (!looksLikeActionRequest(goal)) return
+    if (!looksLikeCompletionClaim(ev.text)) return
+    pushEvent({ kind: 'claim_blocked', text: String(ev.text || '').slice(0, 200) })
+    const isRetryRun = goal.includes('[系统校验]')
+    if (isRetryRun || (lastClaimRetry.goal === goal && Date.now() - lastClaimRetry.at < 20000)) {
+      // 纠偏后仍只说不做：不能让它继续“报喜”
+      lastClaimRetry = { goal: '', at: 0 }
+      const honest = '我没有实际执行任何桌面操作（没有点击/输入/窗口动作），所以不能声称已经完成。'
+      engine.reply = honest
+      sendUi({ reply: honest, text: honest })
+      if (config.tts !== false && bridge.running) bridge.send({ cmd: 'speak', text: '更正：我没能执行操作，刚才说的已完成不算数。' })
+      pushEvent({ kind: 'claim_corrected', text: honest })
+      return
+    }
+    lastClaimRetry = { goal, at: Date.now() }
+    const note = `\n[系统校验] 你上一次只回复了「${String(ev.text || '').slice(0, 120)}」，但没有执行任何实际桌面动作。用户是在要求你操作电脑：请现在直接输出实际动作（click/type/key/scroll/window/launch 等）把事情做成，不要只讲解、不要只声称完成；如果确实做不到，请如实说明原因。`
+    pushEvent({ kind: 'claim_retry', text: '只说不做 → 自动纠偏重试一次' })
+    setTimeout(() => {
+      try { if (!disposed && engine.state === 'idle') void engine.submitText(goal + note).catch(() => {}) } catch { /* ignore */ }
+    }, 250)
+  }
+
   engine.on((ev) => {
     if (disposed) return
     pushEvent(ev)
     switch (ev.kind) {
+      case 'done':
+        enforceHonestCompletion(ev)
+        break
       case 'state':
         sendUi({ state: ev.state })
         if (bridge.running) {

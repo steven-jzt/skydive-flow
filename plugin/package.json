@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-skydive-flow",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "type": "module",
   "description": "Skydive Flow: full-duplex voice + streaming desktop actions prototype for DeepSeek Harness (native overlay sidecar + host realtime engine).",

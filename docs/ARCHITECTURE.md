@@ -375,3 +375,29 @@ sidecar → Host：
   命中 → 抛异常（动作失败）；`Win32` 增 `GetWindowThreadProcessId`、`WindowFromPoint`。
 - Host：设置 `protectedApps`（字符串）追加名单，hello 与 persistSettings 时发 `{"cmd":"protected_apps","apps":"..."}`；sidecar `HandleCommand` 调 `Actions.SetProtectedApps`。
 - 反射单测见 plugin/README；JS 测试仍 36 项。
+
+## 27. “最小化桌面”语义与只说不做校验（v0.2.3）
+
+- engine `buildInstantPlan`：`最小化桌面 / 把桌面最小化 / 把桌面上的窗口最小化 / 最小化最上层窗口 / 把最上面的窗口最小化` → `window minimize`（仅前台窗口）；ASR 把“窗口”误识别成 `窗/创`（如“最小化这窗”）在明确“最小化这/当前…”时也走即时；`最小化的窗/创` 则按恢复上一个最小化窗口处理（见 §28）；
+  `显示桌面 / 最小化所有窗口 / 收起全部窗口` 仍 `key win+d`；`winObj` 扩展支持 最上层/最上面/最前面/顶层/前台/活动/桌面上的/的，最大化与还原同理。
+- engine 新导出 `looksLikeActionRequest(text)`（动作词且无“解释/怎么/教我/演示/在哪…”）与 `looksLikeCompletionClaim(text)`（“已最小化/打开了/完成了…”）；
+  `done` 事件新增 `early` 标记（early run 不参与校验）。
+- Host `enforceHonestCompletion(ev)`：动作请求 + 非 early + 本轮无有效动作（click/move/type/key/scroll/window/launch/drag）+ 回复声称完成：
+  `claim_blocked` → 250ms 后 `engine.submitText(goal + '\\n[系统校验] …')` 纠偏重试一次；若重试轮（goal 含 `[系统校验]`）或无动作：
+  改 `engine.reply` 为实话、`sendUi({reply,text})`、`speak` 覆盖播报、`claim_corrected`；`claim_retry` 事件记录重试。
+- 系统提示词新增规则 13–16（禁止谎报、直接命令直接做、window minimize vs key win+d、win+shift+m 是恢复而非最小化、restore_last 的用法）。
+- 测试 39 项（引擎 34 + Client 5）。事件日志证据：01:51 假回复段落无 action 事件。
+
+## 28. 恢复“刚刚最小化的窗口”（v0.2.3）
+
+- 用户反馈：最小化当前界面后再让“把刚刚最小化的界面打开”，第二步做不到。原 `window restore` 只还原当前前台窗口；`key win+shift+m` 会恢复所有最小化窗口。
+- engine `buildInstantPlan`：在 `INSTANT_COMPOUND` 之前匹配恢复句（这些句子常含“打开/再/然后”），→ `window restore_last\nsay 已恢复刚刚最小化的窗口。\ndone`：
+  - 带恢复动词：`把刚刚最小化的界面打开 / 打开刚才最小化的窗口 / 把刚才的窗口恢复 / 把刚刚最小化的那个窗口重新打开 / 把刚才最小化掉的窗口恢复` 等；
+  - 省略动词的残句：`把刚刚最小化的窗口 / 刚刚最小化的界面 / 最小化的窗 / 最小化的创`（要求含“刚刚/刚才…”或“最小化的”，避免把“最小化这个窗口/最小化当前窗口”误判成恢复）；
+  - 全部恢复：`恢复所有最小化窗口 / 把所有最小化的窗口都打开 / 打开全部最小化的窗口` → `key win+shift+m`。
+- DSL `window` 新增 `op=restore_last`（`parseActionLine` 接受；系统提示词规则 16 要求模型对“刚刚最小化的窗口”用 `window restore_last`）。
+- sidecar `Actions`：
+  - `WinEventHook(EVENT_SYSTEM_MINIMIZESTART)` 在 `Main` 中安装（`WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS`），记录最近 16 个被最小化窗口句柄；`window minimize` 与 `key win+d` 也显式调用 `NoteMinimizedWindow`（Win+D 记按键前的前台窗口）。
+  - `window restore_last`：取最近仍有效的句柄；无记录时若桌面上只有一个最小化窗口则用它；`ShowWindow(SW_RESTORE)` 后在 UI 线程用 `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`/`SetFocus` 激活，必要时 `SwitchToThisWindow` 兜底；日志 `window restore_last -> hwnd … fg=…`。
+  - 测试（10:05）：`最小化当前窗口` → `window minimize -> hwnd 265194`；`把刚刚最小化的界面打开` → `window restore_last -> hwnd 265194 fg=265194`，恢复且回到前台。测试窗口另验证了 hook 跟踪手动最小化与恢复（iconic true → false）。
+- 测试 39 项（引擎 34 + Client 5；新增 restore-last 组）。测试期间 TTS 临时关闭并已恢复。

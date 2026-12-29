@@ -108,6 +108,22 @@ export function stripWakeWord(text, wakeWord) {
   return t.slice(i).replace(/^[\s,，。.!！、?？~～]+/, '').trim()
 }
 
+// ---------------- “只说不做却声称完成”的检测（宿主在 done 时校验/纠偏） ----------------
+const ACTION_REQUEST_RE = /最小化|最大化|还原|收起|关闭|打开|启动|运行|点击|单击|双击|点(?:一下|那个|这个|它|住|右上|左上|右下|左下|关闭|叉)|右键|输入|键入|打字|发送|删除|删掉|清空|清除|保存|复制|粘贴|移动|移到|拖|滚动|滚一?下|切换|切到|翻页|按下|按一下|回车|搜索|全屏|隐藏|显示桌面|回到桌面|截图|关掉|开一下/
+const EXPLAIN_RE = /解释|怎么|如何|为什么|为啥|是什么|什么意思|啥意思|教我|教一下|演示|指给我看|指一下|在哪里|在哪|讲解|讲一下|说说|介绍|区别|你觉得|看看在|原理|教程/
+/** 用户这句话是不是在要求“真的去做”（而不是问怎么做/让讲解）——只对明确的动作请求做“只说不做”校验。 */
+export function looksLikeActionRequest(text) {
+  const t = String(text ?? '').trim()
+  if (!t || t.length > 600) return false
+  if (/\[系统校验\]/.test(t)) return false
+  return ACTION_REQUEST_RE.test(t) && !EXPLAIN_RE.test(t)
+}
+const CLAIM_RE = /(?:已经?|已帮你|已为你|已给你|帮你|给你).{0,14}(?:最小化|最大化|还原|收起|关闭|打开|启动|移动|点击|输入|删除|发送|保存|复制|粘贴|滚动|完成|执行|处理|设置|按下|按了|切换|切到|清空|清除|关掉|关好|做好了)|(?:最小化|最大化|还原|收起|关闭|打开|启动|移动|点击|输入|删除|发送|保存|复制|粘贴|滚动|完成|搞定|弄好|做好|处理|设置|按下|按了|切换|切到|清空|清除|关掉|做好了)(?:了|好了|完了|掉了|啦)|搞定了|完成了|弄好了|做好了|处理好了|已就绪/
+/** 模型回复是否在声称“已经做了某个桌面动作/任务已完成”。 */
+export function looksLikeCompletionClaim(text) {
+  return CLAIM_RE.test(String(text ?? ''))
+}
+
 // ---------------- 本地即时指令（绕过模型，零等待） ----------------
 // 只匹配“意思完全确定、不需要看屏幕就能做”的短命令；任何不确定/复合/否定说法都交回模型。
 const INSTANT_ANCHORS = [
@@ -118,6 +134,28 @@ const INSTANT_ANCHORS = [
 const INSTANT_CORNER_LABEL = { 左上: '左上角', 右上: '右上角', 左下: '左下角', 右下: '右下角' }
 const INSTANT_COMPOUND = /并|然后|接着|再|同时|后|点击|双击|输入|打开|关闭|保存|删除|发送|复制|粘贴|选中|按下|按住|滚动|拖/
 const INSTANT_NEGATION = /不要|别|不用|不必|停止|取消|拒绝|算了/
+
+// “把刚刚最小化的界面打开”这类恢复上一个最小化窗口的指令：句子里常含“打开/再/然后”，必须在 INSTANT_COMPOUND 之前匹配。
+// sidecar 用 WinEventHook 跟踪最近被最小化的 HWND，restore_last 精确恢复那一个窗口（不是 win+shift+m 的全部恢复）。
+const WIN_UI = '(?:窗口|界面|页面|应用|程序|软件|它|窗|创)'
+const RECENT_WIN = '(?:刚刚|刚才|刚|方才|之前|前面|上次|上一次|上一步)?'
+const MIN_ED = '(?:最小化|收起|收掉)(?:了|的|掉)?'
+const OPEN_WIN = '(?:再|重新)?(?:打开|恢复|还原|调出来|弄出来|叫出来|开回来|放出来|显示出来)'
+const RESTORE_TAIL = '(?:一下|吧|回来|出来|到前台|到前面)?'
+const RESTORE_LEAD = '(?:再|然后|接着|帮我|请|麻烦)?'
+const RESTORE_LAST_RES = [
+  new RegExp(`^${RESTORE_LEAD}(?:把|将)?${RECENT_WIN}(?:被)?${MIN_ED}(?:的|了)?(?:那个|这个|它)?${WIN_UI}?(?:给)?${OPEN_WIN}${RESTORE_TAIL}$`),
+  new RegExp(`^${RESTORE_LEAD}${OPEN_WIN}${RECENT_WIN}(?:被)?${MIN_ED}(?:的|了)?(?:那个|这个|它)?${WIN_UI}?${RESTORE_TAIL}$`),
+  new RegExp(`^${RESTORE_LEAD}(?:把|将)?${RECENT_WIN}(?:的|那个|这个|它)?${WIN_UI}(?:给)?${OPEN_WIN}${RESTORE_TAIL}$`),
+  new RegExp(`^${RESTORE_LEAD}${OPEN_WIN}${RECENT_WIN}(?:的|那个|这个|它)?${WIN_UI}${RESTORE_TAIL}$`),
+  // 省略了“打开/恢复”的残句：最小化的窗/创、把刚刚最小化的窗口、刚刚最小化的界面。
+  // 注意“最小化窗口/最小化这个窗口”是命令，不能被这里误判；因此要求有“刚刚/刚才…”或“最小化的”。
+  new RegExp(`^${RESTORE_LEAD}(?:把|将)?(?:(?:刚刚|刚才|刚|方才|之前|前面|上次|上一次|上一步)(?:被)?(?:最小化|收起|收掉)(?:了|的|掉)?(?:的|了)?(?:那个|这个|它)?${WIN_UI}|(?:被)?最小化的(?:那个|这个|它)?${WIN_UI})${RESTORE_TAIL}$`),
+]
+const RESTORE_ALL_RES = [
+  new RegExp(`^${RESTORE_LEAD}(?:把|将)?(?:所有|全部)(?:被)?(?:最小化|收起)(?:了|的|掉)?(?:的|了)?${WIN_UI}?(?:都)?(?:再|重新)?(?:打开|恢复|还原)(?:一下|吧|回来)?$`),
+  new RegExp(`^${RESTORE_LEAD}(?:再|重新)?(?:打开|恢复|还原)(?:所有|全部)(?:被)?(?:最小化|收起)(?:了|的|掉)?(?:的|了)?${WIN_UI}?(?:一下|吧|回来)?$`),
+]
 
 function instantNormalize(text) {
   return String(text ?? '')
@@ -139,12 +177,22 @@ export function buildInstantPlan(text) {
   if (/^(?:你好|您好|嗨|哈喽|hi|hello|hey|在吗|在不在|早上好|晚上好|下午好)$/i.test(t)) return 'say 我在。想让我做什么？\ndone'
   if (/^(?:谢谢|多谢|感谢|thanks|thankyou)$/i.test(t)) return 'say 不客气。\ndone'
   if (/^(?:你是谁|你叫什么|你叫什么名字|你是什么)$/.test(t)) return 'say 我是 Skydive Flow，用语音或文字指挥你的电脑。\ndone'
+  // 恢复“刚刚最小化的那个窗口”：必须在 INSTANT_COMPOUND 前，否则“打开/再”会被当成复合指令交回模型。
+  if (RESTORE_LAST_RES.some((re) => re.test(t))) return 'window restore_last\nsay 已恢复刚刚最小化的窗口。\ndone'
+  if (RESTORE_ALL_RES.some((re) => re.test(t))) return 'key win+shift+m\nsay 已恢复所有最小化窗口。\ndone'
   if (INSTANT_COMPOUND.test(t)) return null
-  if (/^(?:显示桌面|回到桌面|切到桌面|去桌面|最小化所有(?:窗口|程序|应用)|最小化全部(?:窗口|程序|应用)|最小化所有窗口和程序)$/.test(t)) {
+  if (/^(?:显示桌面|回到桌面|切到桌面|去桌面|收起所有窗口|收起全部窗口|最小化所有(?:窗口|程序|应用)|最小化全部(?:窗口|程序|应用)|最小化所有窗口和程序)$/.test(t)) {
     return 'key win+d\nsay 已显示桌面。\ndone'
   }
+  // “最小化桌面”在口语里常指“把当前最上层那个窗口收起来”，而不是 Win+D（收起全部窗口）。
+  // 本插件按“当前前台窗口”处理；要收起全部窗口请说“显示桌面 / 最小化所有窗口 / 把桌面所有窗口都最小化”。
+  if (/^(?:把|将)?(?:这个|当前|最上层|最上面|最前面的?|顶层|前台|活动的?)?桌面(?:上的)?(?:给)?最小化(?:一下|吧)?$/.test(t)
+    || /^最小化(?:这个|当前|最上层|最上面|最前面)?桌面(?:上的)?(?:窗口|页面)?(?:一下|吧)?$/.test(t)) {
+    return 'window minimize\nsay 已最小化当前最上面的窗口。\ndone'
+  }
   // 窗口控制必须整句就是这一件事：动词后置（把当前窗口最小化）或动词前置（最小化当前窗口），不带别的动作。
-  const winObj = '(?:当前|现在|这个|这|整个)?(?:窗口|页面|界面|应用|程序|它)?'
+  // “窗/创”是 ASR 对“窗口”的常见误识别（如“最小化的创。”）：只在整句就是窗口控制时接受，避免交回模型后乱按快捷键。
+  const winObj = '(?:当前|现在|这个|这|整个|最上层|最上面|最前面|顶层|前台|活动)?(?:桌面上的|屏幕上的)?(?:的)?(?:窗口|窗|创|页面|界面|应用|程序|它)?'
   const winTail = '(?:吧|一下)?'
   const winMin = new RegExp(`^(?:把|将)?${winObj}(?:给)?最小化${winTail}$`)
   const winMax = new RegExp(`^(?:把|将)?${winObj}(?:给)?最大化${winTail}$`)
@@ -152,8 +200,9 @@ export function buildInstantPlan(text) {
   const maxFirst = new RegExp(`^最大化${winObj}${winTail}$`)
   if (winMin.test(t) || minFirst.test(t)) return 'window minimize\nsay 已最小化当前窗口。\ndone'
   if (winMax.test(t) || maxFirst.test(t)) return 'window maximize\nsay 已最大化当前窗口。\ndone'
-  if (/^(?:把|将)?(?:当前|这个|现在的)?(?:窗口|页面)?(?:给)?(?:还原|恢复)(?:窗口|页面)?(?:大小)?(?:吧|一下)?$/.test(t)
-    || /^(?:窗口)?(?:还原|恢复)(?:窗口|页面|大小|一下)?$/.test(t)) {
+  if (new RegExp(`^(?:把|将)?${winObj}(?:给)?(?:还原|恢复)(?:窗口|页面)?(?:大小)?${winTail}$`).test(t)
+    || new RegExp(`^(?:还原|恢复)${winObj}(?:大小)?${winTail}$`).test(t)
+    || /^(?:窗口|桌面)?(?:还原|恢复)(?:窗口|页面|大小|一下)?$/.test(t)) {
     return 'window restore\nsay 已还原窗口。\ndone'
   }
   const m = /^(?:把|将)?(?:鼠标|光标|指针)?(?:移动|移|放|挪)(?:一下)?(?:鼠标|光标|指针)?(?:到|至|去)?(?:屏幕|桌面)?(?:的)?(?:正)?(左上角|右上角|左下角|右下角|左上|右上|左下|右下|中央|中心|中间|正中)(?:位置|那里|这里|吧|一下)?$/.exec(t)
@@ -337,7 +386,7 @@ export function parseActionLine(raw) {
     case 'confirm': return { kind: 'confirm', text: rest || '确认执行这个操作？' }
     case 'window': {
       const op = (parts[0] || '').toLowerCase()
-      if (op === 'minimize' || op === 'maximize' || op === 'restore') return { kind: 'window', op }
+      if (op === 'minimize' || op === 'maximize' || op === 'restore' || op === 'restore_last') return { kind: 'window', op }
       return null
     }
     case 'launch': {
@@ -908,7 +957,7 @@ export class SkydiveFlow {
     }
     if (signal.aborted) return
     this.history.push({ text, reply: this.reply, ts: this._now() })
-    if (!emittedDone) this._emit({ kind: 'done', text: this.reply || '' })
+    if (!emittedDone) this._emit({ kind: 'done', text: this.reply || '', early: Boolean(early) })
   }
 
   async _runAction(action, signal) {
@@ -920,7 +969,7 @@ export class SkydiveFlow {
         return false
       case 'done':
         if (action.text) { this.reply = action.text; this._emit({ kind: 'reply', text: action.text }) }
-        this._emit({ kind: 'done', text: this.reply || '' })
+        this._emit({ kind: 'done', text: this.reply || '', early: Boolean(this._run && this._run.early) })
         return true
       case 'confirm': {
         this._setState('confirming')

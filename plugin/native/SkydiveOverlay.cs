@@ -129,6 +129,20 @@ namespace SkydiveFlow
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")] public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+        [DllImport("user32.dll")] public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+        [DllImport("user32.dll")] public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
         [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, int dwData, UIntPtr dwExtraInfo);
         [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
@@ -348,6 +362,118 @@ namespace SkydiveFlow
             catch { return null; }
         }
 
+        // ---------------- “刚刚最小化的窗口”跟踪（v0.2.4） ----------------
+        // 用 WinEventHook 跟踪系统级最小化事件：无论是我们、模型还是用户手动最小化，都记录最近几次的 HWND。
+        // 这样“把刚刚最小化的界面打开”就能精确恢复那一个窗口，而不用 win+shift+m（会恢复所有最小化窗口）。
+        static readonly object MinGate = new object();
+        static readonly List<IntPtr> MinimizedHistory = new List<IntPtr>();
+        static Win32.WinEventDelegate MinHookProc;
+        static IntPtr MinHook = IntPtr.Zero;
+        public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
+        public static void InstallMinimizeHook()
+        {
+            try
+            {
+                if (MinHook != IntPtr.Zero) return;
+                MinHookProc = new Win32.WinEventDelegate(OnMinimizeWinEvent);
+                // WINEVENT_OUTOFCONTEXT(0) | WINEVENT_SKIPOWNPROCESS(2)
+                MinHook = Win32.SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZESTART, IntPtr.Zero, MinHookProc, 0, 0, 0x0000 | 0x0002);
+                if (MinHook == IntPtr.Zero) Bridge.EmitLog("minimize hook install failed");
+                else Bridge.EmitLog("minimize hook installed");
+            }
+            catch (Exception ex) { try { Bridge.EmitLog("minimize hook install error: " + ex.Message); } catch { } }
+        }
+        public static void UninstallMinimizeHook()
+        {
+            try { if (MinHook != IntPtr.Zero) { Win32.UnhookWinEvent(MinHook); MinHook = IntPtr.Zero; } } catch { }
+        }
+        static void OnMinimizeWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime)
+        {
+            if (eventType == EVENT_SYSTEM_MINIMIZESTART && hwnd != IntPtr.Zero) NoteMinimizedWindow(hwnd);
+        }
+        public static void NoteMinimizedWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            lock (MinGate)
+            {
+                MinimizedHistory.Remove(hwnd);
+                MinimizedHistory.Add(hwnd);
+                if (MinimizedHistory.Count > 16) MinimizedHistory.RemoveRange(0, MinimizedHistory.Count - 16);
+            }
+        }
+        static IntPtr FindSingleMinimizedWindow()
+        {
+            // 兜底：hook 没记录到（例如 sidecar 刚启动）时，如果桌面上只有一个最小化窗口，就认为是它。
+            IntPtr single = IntPtr.Zero; int count = 0; uint self = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            try
+            {
+                Win32.EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    try
+                    {
+                        if (!Win32.IsWindowVisible(h) || !Win32.IsIconic(h)) return true;
+                        uint pid; Win32.GetWindowThreadProcessId(h, out pid);
+                        if (pid == self) return true;
+                        count++;
+                        if (count == 1) single = h;
+                        return count < 2;
+                    }
+                    catch { return true; }
+                }, IntPtr.Zero);
+            }
+            catch { return IntPtr.Zero; }
+            return count == 1 ? single : IntPtr.Zero;
+        }
+        public static IntPtr LastMinimizedWindow()
+        {
+            lock (MinGate)
+            {
+                for (int i = MinimizedHistory.Count - 1; i >= 0; i--)
+                {
+                    IntPtr h = MinimizedHistory[i];
+                    if (Win32.IsWindow(h)) return h;
+                    MinimizedHistory.RemoveAt(i);
+                }
+            }
+            return FindSingleMinimizedWindow();
+        }
+        static void RestoreAndActivateOnUi(IntPtr target)
+        {
+            // 后台进程直接 SetForegroundWindow 常被 Windows 的前台锁拦住；临时附加到当前前台线程与目标线程的输入队列后再激活。
+            IntPtr fg = Win32.GetForegroundWindow();
+            uint fgPid, tPid;
+            uint fgThread = Win32.GetWindowThreadProcessId(fg, out fgPid);
+            uint tThread = Win32.GetWindowThreadProcessId(target, out tPid);
+            uint cur = Win32.GetCurrentThreadId();
+            bool a1 = false, a2 = false;
+            try
+            {
+                if (fgThread != 0) a1 = Win32.AttachThreadInput(cur, fgThread, true);
+                if (tThread != 0 && tThread != fgThread) a2 = Win32.AttachThreadInput(cur, tThread, true);
+                Win32.ShowWindow(target, 9); // SW_RESTORE
+                Thread.Sleep(60);
+                Win32.BringWindowToTop(target);
+                Win32.SetForegroundWindow(target);
+                Win32.SetFocus(target);
+                Thread.Sleep(60);
+            }
+            catch { }
+            finally
+            {
+                if (a2) { try { Win32.AttachThreadInput(cur, tThread, false); } catch { } }
+                if (a1) { try { Win32.AttachThreadInput(cur, fgThread, false); } catch { } }
+            }
+        }
+        static void RestoreAndActivate(IntPtr target)
+        {
+            // 在 UI 线程（有消息队列的 GUI 线程）上执行，AttachThreadInput 才可靠。
+            Program.RunOnUi(delegate { RestoreAndActivateOnUi(target); });
+            if (Win32.GetForegroundWindow() != target)
+            {
+                try { Win32.SwitchToThisWindow(target, true); Thread.Sleep(60); } catch { }
+            }
+        }
+
         public static void Execute(Dictionary<string, object> a)
         {
             string kind = Bridge.Str(a, "kind");
@@ -392,7 +518,21 @@ namespace SkydiveFlow
                 {
                     list.AddRange(v.ToString().Split('+'));
                 }
+                bool isShowDesktop = false;
+                if (list.Count == 2)
+                {
+                    string k0 = (list[0] ?? "").Trim().ToLowerInvariant();
+                    string k1 = (list[1] ?? "").Trim().ToLowerInvariant();
+                    isShowDesktop = (k0 == "win" && k1 == "d") || (k0 == "d" && k1 == "win");
+                }
+                IntPtr fgBefore = isShowDesktop ? Win32.GetForegroundWindow() : IntPtr.Zero;
                 KeyCombo(list);
+                if (isShowDesktop && fgBefore != IntPtr.Zero)
+                {
+                    // Win+D 会最小化所有窗口；记住按键前的前台窗口，这样“把刚刚最小化的窗口打开”能优先恢复它。
+                    Thread.Sleep(150);
+                    NoteMinimizedWindow(fgBefore);
+                }
                 return;
             }
             if (kind == "scroll")
@@ -408,15 +548,26 @@ namespace SkydiveFlow
                 // 本地即时指令（Host 的 buildInstantPlan）：不需要模型/截图，直接操作当前前台窗口。
                 // 浮窗自身是 WS_EX_NOACTIVATE，不会成为前台；前台始终是用户正在用的那个应用。
                 string op = Bridge.Str(a, "op", "").ToLowerInvariant();
+                if (op == "restore_last")
+                {
+                    // v0.2.4：恢复“最近一次被最小化的窗口”（例如：最小化当前界面 → 把刚刚最小化的界面打开）。
+                    IntPtr target = LastMinimizedWindow();
+                    if (target == IntPtr.Zero) throw new Exception("没有找到刚刚最小化的窗口（可能已被恢复或关闭）");
+                    RestoreAndActivate(target);
+                    Thread.Sleep(40);
+                    Bridge.EmitLog("window restore_last -> hwnd " + target + (Win32.IsIconic(target) ? " (still minimized)" : "") + " fg=" + Win32.GetForegroundWindow());
+                    return;
+                }
                 IntPtr fg = Win32.GetForegroundWindow();
                 if (fg == IntPtr.Zero) throw new Exception("没有找到当前前台窗口");
                 int cmd;
-                if (op == "minimize") cmd = 6;       // SW_MINIMIZE
+                if (op == "minimize") { cmd = 6; NoteMinimizedWindow(fg); }       // SW_MINIMIZE
                 else if (op == "maximize") cmd = 3;  // SW_MAXIMIZE
                 else if (op == "restore") cmd = 9;   // SW_RESTORE
                 else throw new Exception("不支持的窗口操作: " + op);
                 Win32.ShowWindow(fg, cmd);
                 Thread.Sleep(30);
+                if (op == "minimize") NoteMinimizedWindow(fg); // 双保险（WinEventHook 也会记录）
                 Bridge.EmitLog("window " + op + " -> hwnd " + fg);
                 return;
             }
@@ -1738,6 +1889,21 @@ namespace SkydiveFlow
     {
         static OverlayForm form;
 
+        public static void RunOnUi(Action a)
+        {
+            try
+            {
+                OverlayForm f = form;
+                if (f != null && !f.IsDisposed && f.IsHandleCreated)
+                {
+                    f.Invoke(a);
+                    return;
+                }
+            }
+            catch { try { a(); } catch { } return; }
+            try { a(); } catch { }
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
@@ -1788,11 +1954,13 @@ namespace SkydiveFlow
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Actions.InstallMinimizeHook();
             form = new OverlayForm();
             var reader = new Thread(ReaderLoop);
             reader.IsBackground = true;
             reader.Start();
             Application.Run(form);
+            Actions.UninstallMinimizeHook();
         }
 
         public static void EmitHello()

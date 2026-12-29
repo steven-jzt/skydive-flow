@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord } from '../engine.js'
+import { SkydiveFlow, StreamingActionParser, parseActionLine, assessRisk, looksLikeMessageInput, RISK_WORDS, buildInstantPlan, extractAppLaunchQuery, pickAppShortcut, classifyConfirmReply, isStopCommand, stripWakeWord, looksLikeActionRequest, looksLikeCompletionClaim } from '../engine.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 async function waitFor(fn, timeoutMs = 1500) {
@@ -555,12 +555,16 @@ test('parseActionLine: window action and instant planner (zero-model fast path)'
   assert.deepEqual(parseActionLine('window minimize'), { kind: 'window', op: 'minimize' })
   assert.deepEqual(parseActionLine('window maximize'), { kind: 'window', op: 'maximize' })
   assert.deepEqual(parseActionLine('window restore'), { kind: 'window', op: 'restore' })
+  assert.deepEqual(parseActionLine('window restore_last'), { kind: 'window', op: 'restore_last' })
   assert.equal(parseActionLine('window explode'), null)
 
   // 窗口控制：用户之前“最小化没点中”的那类指令现在完全不经过模型
   assert.match(buildInstantPlan('把当前页面最小化。'), /^window minimize\nsay 已最小化当前窗口。\ndone$/)
   assert.match(buildInstantPlan('最小化当前窗口'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化的创。'), /^window restore_last\n/) // ASR fragment of “(把刚刚)最小化的窗(口)…” → reopen it
+  assert.match(buildInstantPlan('最小化这窗'), /^window minimize\n/)
   assert.match(buildInstantPlan('最小化'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化这个窗口'), /^window minimize\n/)
   assert.match(buildInstantPlan('把当前窗口最大化吧'), /^window maximize\n/)
   assert.match(buildInstantPlan('还原窗口大小'), /^window restore\n/)
   assert.match(buildInstantPlan('取消最大化'), /^window restore\n/)
@@ -791,4 +795,71 @@ test('stripWakeWord: optional wake-word gate for ambient speech (off when empty)
   assert.equal(stripWakeWord('打开记事本', '小天'), null) // no wake word -> ignored when gate is on
   assert.equal(stripWakeWord('今天天气不错', '小天'), null)
   assert.equal(stripWakeWord('小天', '小天'), '') // wake word only -> nothing to run
+})
+
+test('minimize-desktop phrases hit the foreground window (not Win+D); show-desktop / minimize-all still use Win+D', () => {
+  assert.match(buildInstantPlan('最小化桌面'), /^window minimize\n/)
+  assert.match(buildInstantPlan('把桌面最小化'), /^window minimize\n/)
+  assert.match(buildInstantPlan('把桌面上的窗口最小化'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化最上层窗口'), /^window minimize\n/)
+  assert.match(buildInstantPlan('把最上面的窗口最小化'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化当前窗口'), /^window minimize\n/)
+  assert.match(buildInstantPlan('最小化所有窗口'), /^key win\+d\n/)
+  assert.match(buildInstantPlan('显示桌面'), /^key win\+d\n/)
+  assert.match(buildInstantPlan('收起全部窗口'), /^key win\+d\n/)
+  assert.match(buildInstantPlan('把最上面的窗口最大化'), /^window maximize\n/)
+  assert.match(buildInstantPlan('还原最上面的窗口'), /^window restore\n/)
+})
+
+test('restore-last: reopen the window that was just minimized (not win+shift+m / not the current foreground window)', () => {
+  for (const t of [
+    '把刚刚最小化的界面打开',
+    '把刚才最小化的窗口打开',
+    '把刚刚最小化的那个窗口重新打开',
+    '把刚才最小化掉的窗口恢复',
+    '把刚刚最小化的界面再打开',
+    '把刚才最小化的窗口恢复到前台',
+    '把刚刚最小化窗口打开',
+    '打开刚刚最小化的窗口',
+    '恢复刚才最小化的界面',
+    '重新打开刚刚最小化的那个窗口',
+    '刚刚最小化的窗口打开',
+    '再把刚刚最小化的界面打开',
+    '把刚才的窗口打开',
+    '恢复刚才的窗口',
+    '把刚刚最小化的创打开', // ASR homophone
+    '把刚刚最小化的创', // ASR dropped “打开”
+    '最小化的窗',
+    '最小化的创。',
+    '最小化的窗口',
+    '刚刚最小化的界面',
+    '把刚才最小化的窗口',
+  ]) {
+    assert.match(buildInstantPlan(t), /^window restore_last\nsay 已恢复刚刚最小化的窗口。\ndone$/, t)
+  }
+  // 明确要求“全部恢复”才用 win+shift+m
+  assert.match(buildInstantPlan('恢复所有最小化窗口'), /^key win\+shift\+m\n/)
+  assert.match(buildInstantPlan('把所有最小化的窗口都打开'), /^key win\+shift\+m\n/)
+  assert.match(buildInstantPlan('打开全部最小化的窗口'), /^key win\+shift\+m\n/)
+  // 否定 / 其它动作 / 普通启动不能被误判成恢复窗口
+  assert.equal(buildInstantPlan('不要打开刚刚最小化的窗口'), null)
+  assert.equal(buildInstantPlan('把刚刚最小化的窗口关闭'), null)
+  assert.equal(buildInstantPlan('打开记事本'), null)
+  assert.equal(buildInstantPlan('把窗口最小化然后关闭'), null)
+  assert.match(buildInstantPlan('最小化这个窗口'), /^window minimize\n/)
+})
+
+test('honesty guard classifiers: action requests vs explanation, and false completion claims', () => {
+  assert.equal(looksLikeActionRequest('最小化桌面'), true)
+  assert.equal(looksLikeActionRequest('把最上面的窗口最小化'), true)
+  assert.equal(looksLikeActionRequest('打开记事本'), true)
+  assert.equal(looksLikeActionRequest('解释一下怎么最小化窗口'), false)
+  assert.equal(looksLikeActionRequest('有的时候他不听我的指令，他在骗我'), false)
+  // 2026-12-29 01:51 的真实“只说不做”回复：
+  assert.equal(looksLikeCompletionClaim('现在桌面只有 DeepSeek Harness 这一层窗口，已最小化。'), true)
+  assert.equal(looksLikeCompletionClaim('已打开记事本。'), true)
+  assert.equal(looksLikeCompletionClaim('搞定了'), true)
+  assert.equal(looksLikeCompletionClaim('我没有执行任何桌面操作，所以还没有最小化。'), false)
+  assert.equal(looksLikeCompletionClaim('哪里不像？说说具体哪块不对。'), false)
+  assert.equal(looksLikeCompletionClaim('我在。想让我做什么？'), false)
 })

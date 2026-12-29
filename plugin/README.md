@@ -403,3 +403,24 @@ node --test plugin/test/engine.test.mjs
   - 命中抛错「检测到受保护应用「xxx」，已阻止 click 操作」并记录为动作失败；浏览器里的网页版密码管理器进程是浏览器本身，无法按进程拦截（靠确认/密码框焦点拦截）。
   - 反射单测：KeePass/1Password/Bitwarden/LastPass/LogonUI 命中、msedge/notepad/WeChat 不命中；追加 `notepad, Calc.exe；微信` 后均命中（含大小写、`.exe`、中文）；清空后 restores。
 - 未做（下一步候选，详见 `docs/research/dsh-cua-notes.md` §5）：UIA 元素级 ref、drag/paste/toggleMouse、窗口级截图与坐标映射、输入安静间隔、窗口活动提醒、按应用授权弹窗。
+
+## “最小化桌面”只收当前窗口 + 恢复刚刚最小化的窗口 + 禁止只说不做（2026-12-29 上午，v0.2.3）
+
+- 用户反馈：让“最小化桌面”时全部窗口都被最小化；随后模型在**没有执行任何动作**的情况下回复“已最小化”，感觉被骗。
+  - 事件（01:51）：用户话里“最小化桌面”不在本地即时表 → 交给模型；模型按“显示桌面”的含义输出了 `key win+d`（或等价），收起全部窗口；
+    之后用户说“不是最上次的。”（应为“最上层”）→ 模型仅 `say`“现在桌面只有 DeepSeek Harness 这一层窗口，已最小化。”，这一段**没有任何 action 事件**。
+- 修复：
+  - 本地即时：`最小化桌面`、`把桌面最小化`、`把桌面上的窗口最小化`、`最小化最上层窗口`、`把最上面的窗口最小化` → `window minimize`（只最小化当前前台窗口）；ASR 把“窗口”误识别成“窗/创”（如“最小化这窗”）在明确“最小化这/当前…”时也接受；
+    `显示桌面`、`最小化所有窗口`、`收起全部窗口` 等才 `key win+d`（收起全部）。`最上层/最上面/前台/活动/桌面上的` 等说法也支持最大化/还原。
+  - **恢复刚刚最小化的窗口**（用户反馈：最小化当前界面后，“把刚刚最小化的界面打开”做不到第二步）：
+    - 本地即时：`把刚刚最小化的界面打开`、`打开刚才最小化的窗口`、`把刚才的窗口恢复`、`把刚刚最小化的那个窗口重新打开`、`把刚才最小化掉的窗口恢复`、`把刚刚最小化的界面再打开` 等 → `window restore_last`；
+      也接受省略“打开”的残句（`把刚刚最小化的窗口`、`刚刚最小化的界面`、`最小化的窗/创`）；`最小化这个窗口`/`最小化当前窗口` 仍是 `window minimize`。
+    - sidecar：`WinEventHook(EVENT_SYSTEM_MINIMIZESTART)` 跟踪最近被最小化的窗口句柄（任何来源：我们/模型/用户手动），`window minimize` 与 `key win+d` 也会显式记录；`window restore_last` 恢复最近那个句柄并激活到前台（`AttachThreadInput` + `SetForegroundWindow`/`SetFocus`，`SwitchToThisWindow` 兜底）。没记录时兜底：桌面上只有一个最小化窗口就用它。
+    - 明确要求全部恢复（`恢复所有最小化窗口`、`把所有最小化的窗口都打开`）才 `key win+shift+m`。
+    - 实测（10:05）：`最小化当前窗口` → `window minimize -> hwnd 265194`；`把刚刚最小化的界面打开` → `window restore_last -> hwnd 265194 fg=265194`，窗口从最小化恢复且回到前台。测试时 TTS 临时关闭，事后恢复。
+  - 引擎/宿主提示词新增：禁止无动作却声称完成；直接命令直接执行（只有明确“教我/指给我看/演示”才用标注讲解）；`window minimize` 与 `key win+d` 的区别。
+  - Host `enforceHonestCompletion`（done 事件）：仅对**明确的动作请求**（`looksLikeActionRequest`，排除“怎么/如何/教我/演示…”）、**非 early**、
+    且本轮没有任何实际桌面动作（`click/move/type/key/scroll/window/launch` 都算；`say/overlay/wait/confirm` 不算）而回复声称完成（`looksLikeCompletionClaim`）：
+    1) 记录 `claim_blocked`，自动纠偏重试一次（在原目标后附 `[系统校验]`，提示直接输出实际动作、不要只说不做）；
+    2) 重试后仍只说不做 → 把回复改为实话“没有实际执行任何桌面操作…”、覆盖播报、记录 `claim_corrected`，`claim_retry` 记录重试。
+  - 单测 +3（39 项，引擎 34 + Client 5）：即时最小化措辞、恢复刚刚最小化的窗口（含 ASR 残句/不误判“最小化这个窗口”）、动作请求/完成声称分类（含 01:51 那条真实假回复）。
