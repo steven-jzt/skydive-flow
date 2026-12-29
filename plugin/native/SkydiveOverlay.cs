@@ -126,6 +126,7 @@ namespace SkydiveFlow
         [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
         [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
         [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT point);
@@ -338,6 +339,21 @@ namespace SkydiveFlow
         static string ProtectedName(string processName)
         {
             return IsProtectedProcess(processName) ? NormalizeProcessName(processName) : null;
+        }
+        /// <summary>当前前台窗口是不是 DeepSeek Harness（桌面端，或浏览器里打开的 DSH 页面）。
+        /// 用于避免和 DSH 右上角的 Skydive Flow 胶囊同时出现两个输入窗口。</summary>
+        public static bool IsDshWindow(IntPtr hwnd)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return false;
+                string proc = ProcessNameOfWindow(hwnd) ?? "";
+                if (string.Equals(proc, "DeepSeek Harness", StringComparison.OrdinalIgnoreCase)) return true;
+                var sb = new StringBuilder(512);
+                Win32.GetWindowText(hwnd, sb, sb.Capacity);
+                return sb.ToString().IndexOf("DeepSeek Harness", StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+            catch { return false; }
         }
         /// <summary>type/key 看前台窗口；click 看目标点的窗口；scroll 看光标下的窗口；move/window/launch 不注入内容不拦。</summary>
         static string BlockedByProtectedApp(string kind, Dictionary<string, object> a)
@@ -1400,6 +1416,7 @@ namespace SkydiveFlow
         readonly System.Windows.Forms.Timer frameTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer ttsTimer = new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer takeoverTimer = new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer fgTimer = new System.Windows.Forms.Timer();
         readonly TtsSpeaker tts = new TtsSpeaker();
         OverlayCanvas canvas;
         bool takeoverSent = false;
@@ -1551,6 +1568,22 @@ namespace SkydiveFlow
                 }
             };
             takeoverTimer.Start();
+            // 只有一个输入窗口：DSH 在前台时只显示 DSH 右上角胶囊（本浮窗隐藏）；切到其它应用再显示本浮窗。
+            fgTimer.Interval = 400;
+            fgTimer.Tick += delegate { SyncOverlayVisibility(); };
+            fgTimer.Start();
+        }
+
+        void SyncOverlayVisibility()
+        {
+            try
+            {
+                bool dshForeground = Actions.IsDshWindow(Win32.GetForegroundWindow());
+                bool shouldShow = !dshForeground;
+                if (shouldShow && !Visible) Show();
+                else if (!shouldShow && Visible) Hide();
+            }
+            catch { }
         }
 
         /// <summary>执行期间持续抓屏：按 fps（1~2）定时把整屏 JPEG 作为无 id 的 frame 消息发给 Host。</summary>
@@ -1608,6 +1641,7 @@ namespace SkydiveFlow
             try { Win32.UnregisterHotKey(Handle, 1); Win32.UnregisterHotKey(Handle, 2); } catch { }
             try { frameTimer.Enabled = false; streamingFrames = false; } catch { }
             try { takeoverTimer.Stop(); } catch { }
+            try { fgTimer.Stop(); } catch { }
             try { ttsTimer.Stop(); tts.Dispose(); } catch { }
             mic.Shutdown();
             base.OnFormClosed(e);
@@ -1617,6 +1651,7 @@ namespace SkydiveFlow
         {
             base.OnShown(e);
             Program.EmitHello();
+            SyncOverlayVisibility();
         }
 
         protected override void WndProc(ref Message m)

@@ -401,3 +401,14 @@ sidecar → Host：
   - `window restore_last`：取最近仍有效的句柄；无记录时若桌面上只有一个最小化窗口则用它；`ShowWindow(SW_RESTORE)` 后在 UI 线程用 `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`/`SetFocus` 激活，必要时 `SwitchToThisWindow` 兜底；日志 `window restore_last -> hwnd … fg=…`。
   - 测试（10:05）：`最小化当前窗口` → `window minimize -> hwnd 265194`；`把刚刚最小化的界面打开` → `window restore_last -> hwnd 265194 fg=265194`，恢复且回到前台。测试窗口另验证了 hook 跟踪手动最小化与恢复（iconic true → false）。
 - 测试 39 项（引擎 34 + Client 5；新增 restore-last 组）。测试期间 TTS 临时关闭并已恢复。
+
+## 29. 单一输入入口：避免左上角悬浮条与右上角 DSH 胶囊同时出现（v0.2.4）
+
+- 背景：项目有两套 UI——sidecar 的 `OverlayForm`（全局置顶黑色悬浮条，点击/热键控制语音，显示状态/TTS/确认）与 DSH Web Client 的 `shell.overlay` 胶囊（右上角：文字输入/开始聆听/急停/确认/日志/设置）。同时在前台确实会显示两个“输入窗口”。
+- sidecar `OverlayForm` 新增 `fgTimer`（400ms）：
+  - `Actions.IsDshWindow(Win32.GetForegroundWindow())`：进程名等于 `DeepSeek Harness`，或前台窗口标题含 `DeepSeek Harness`（浏览器中打开的 DSH 页面）→ true；
+  - true → `Hide()` 悬浮条（DSH 内只保留右上角胶囊）；false → `Show()` 悬浮条（其他应用/桌面）。
+  - `OnShown` 也立即同步一次，避免启动时短暂双显；`OnFormClosed` 停止定时器。
+  - 隐藏不影响 `RegisterHotKey`（热键注册在窗口句柄上）与消息循环；`Application.Run(form)` 只在窗口关闭时退出，不会因为 `Hide()` 结束。`OverlayCanvas` 标注层不受影响。
+- 验证：反射调用 `IsDshWindow`：DSH 窗口（hwnd 265194）→ True，Edge 窗口（hwnd 1379994）→ False；重载后 F9/F10 注册正常、sidecar 运行中、状态 idle。实际隐藏需切回 DSH 触发（未强行改变用户前台窗口）。
+- 未做：把右上角面板再折叠/精简为单一胶囊、或提供“在 DSH 也显示黑色悬浮条”的设置；如需要可后续加。

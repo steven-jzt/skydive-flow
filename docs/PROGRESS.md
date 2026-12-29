@@ -4,7 +4,7 @@
 
 ## 1. 当前状态
 
-- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.3 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
+- 形态：DSH Desktop 插件 `@local/dsh-skydive-flow` v0.2.4 + 原生 Windows sidecar（WinForms 浮窗）+ DSH Web Client 胶囊。仅 Windows。
 - 插件已安装到本机 DSH desktop profile（link 方式）并启用；sidecar 运行中。
 - 代码规模：Host ~970 行、引擎 ~742 行、Client ~211 行、C# sidecar ~1451 行。
 - 自动化测试：**39 项通过**（`node --test plugin/test/engine.test.mjs plugin/test/client.test.mjs`）：引擎 34 项 + Client 渲染 5 项。
@@ -17,6 +17,7 @@
 - 借鉴 DSH CUA（v0.2.2）：新增 `protectedApps` 应用级拦截（默认 KeePass/1Password/Bitwarden/LastPass/Dashlane/Keeper/EnPass/RoboForm + LogonUI/consent/CredentialUIBroker/LockApp；type/key 看前台、click 看 WindowFromPoint、scroll 看光标窗口；可追加进程名；反射测试通过）；调研笔记 [research/dsh-cua-notes.md](research/dsh-cua-notes.md)（CUA 的按应用授权、窗口级无障碍树+元素 ref、窗口截图、后台消息优先 vs 系统输入、输入安静间隔、窗口 watch 提醒等）。
 - 用户反馈“最小化桌面把全部窗口都最小化了 / 它不听指令而且在骗我”（v0.2.3）：根因是“最小化桌面”未走本地即时指令 → 模型按“显示桌面”执行了 Win+D；“已最小化”那句回复没有执行任何动作。修复：`最小化桌面/把桌面最小化/把最上面的窗口最小化/最小化最上层窗口` → 本地即时 `window minimize`（仅当前前台窗口）；`显示桌面/最小化所有窗口/收起全部窗口` 才用 `key win+d`；提示词新增规则 13–16（禁止谎报完成、直接命令要执行不要只讲解、window minimize 与 win+d 的区别、win+shift+m 是恢复而非最小化、恢复上次最小化用 `window restore_last`）；Host 增加“只说不做却声称完成”校验：明确动作请求且零实际动作（say/overlay 不算）却声称完成 → 自动纠偏重试一次，仍失败则改回复为实话并覆盖播报（`claim_blocked`/`claim_retry`/`claim_corrected` 事件）。
 - 用户反馈“最小化当前界面后，把刚刚最小化的界面打开做不到第二步”（v0.2.3）：新增本地即时恢复：`把刚刚最小化的界面打开 / 打开刚才最小化的窗口 / 把刚才的窗口恢复 / 把刚刚最小化的那个窗口重新打开` 以及省略动词的 `把刚刚最小化的窗口 / 最小化的窗/创` → `window restore_last`（`恢复所有最小化窗口 / 把所有最小化的窗口都打开` 才 `key win+shift+m`）。sidecar 用 `WinEventHook(EVENT_SYSTEM_MINIMIZESTART)` 跟踪最近被最小化的窗口句柄，`window minimize`/`key win+d` 也显式记录；`window restore_last` 恢复最近那个窗口并在 UI 线程用 `AttachThreadInput` + `SetForegroundWindow`/`SetFocus` 激活（`SwitchToThisWindow` 兜底）。实测 10:05：`最小化当前窗口` → `window minimize -> hwnd 265194`；`把刚刚最小化的界面打开` → `window restore_last -> hwnd 265194 fg=265194`；另用临时测试窗口验证 hook 跟踪手动最小化并恢复到前台（`restore_last -> hwnd 2431748 fg=2431748`）。单测 39 项。
+- 用户反馈“左上角、右上角各有一个输入窗口”（v0.2.4）：排查确认不是重复进程/重复实例，而是两套 UI 同时存在——左上角是 sidecar 的原生黑色全局悬浮条（语音/全局状态），右上角是 DSH 里的 Skydive Flow 胶囊展开面板（文字输入/设置）。修复为**同一时间只显示一个输入入口**：sidecar 每 400ms 检查前台窗口，若为 DeepSeek Harness（桌面端或浏览器里的 DSH 页面标题含 “DeepSeek Harness”）就隐藏左上角悬浮条，只保留 DSH 右上角胶囊；切到其他应用/最小化 DSH 时再显示悬浮条。F9/F10 全局热键、语音、TTS、确认/拒绝、文字输入、设置都不受影响。反射验证 `IsDshWindow(DSH hwnd)=True`、`IsDshWindow(Edge hwnd)=False`；重载后热键注册正常；实际隐藏待用户切回 DSH 确认（前台切焦点测试会打扰用户，未强行切换）。
 - 真机已验证（历史实测）：真实麦克风持续聆听与识别、流式 partial、TTS 播报与点击/热键打断、语音确认/拒绝/停止口令、`move`/`click`/`type` 执行、点击浮窗开始聆听、用户接管暂停的手动路径、`window minimize` 只收当前前台窗口、`window restore_last` 恢复刚刚最小化的窗口并回到前台。
 - 仅单测/编译验证（未系统真机验证）：多步 `look` 循环、用户接管后自动暂停与恢复、高危词确认门禁、密码框拦截、设置面板、声学打断相关逻辑。
 
