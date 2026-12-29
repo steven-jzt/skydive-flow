@@ -437,3 +437,18 @@ node --test plugin/test/engine.test.mjs
   - 切到其他应用（或最小化 DSH）：只看到左上角全局悬浮条，可点击说话；
   - 永远不会同时显示两个输入入口。F9/F10 全局热键、语音、TTS、确认/拒绝、设置不受影响（隐藏的窗口句柄仍在，热键仍注册在它上面）。
 - 验证：`IsDshWindow(DSH hwnd 265194)=True`、`IsDshWindow(Edge hwnd 1379994)=False`；重载后 `skydive_flow_diag` 显示 F9/F10 已注册、sidecar 运行中；未强行切换前台（避免打扰用户正在用的 Edge），实际隐藏效果待用户切回 DSH 确认。
+
+## 关闭/最小化左上角黑色悬浮条：`floatingBar` 开关（2026-12-29 晚，v0.2.5）
+
+- 用户问“黑色悬浮条可否关掉或最小化”。新增布尔设置 `floatingBar`（默认 `true`）：
+  - DSH 胶囊设置面板新增复选框「显示左上角黑色悬浮条（切到其他应用时）」（`checkRow('floatingBar', ...)`）；
+  - `skydive_flow_settings({"set":{"floatingBar":false}})` 也可以直接关；
+  - Host 在 sidecar `hello` 与设置变更时发 `{cmd:'floating_bar', on: config.floatingBar !== false}`；`effectiveSettings` 含 `floatingBar`（缺省 true）。
+- sidecar：`OverlayForm` 增加 `floatingBarEnabled`（默认 true）与 `SetFloatingBar(bool)`；`SyncOverlayVisibility()` 改为 `shouldShow = floatingBarEnabled && !Actions.IsDshWindow(GetForegroundWindow())`。关掉后任何应用上都不显示黑条（相当于最小化到后台）；sidecar、窗口句柄、F9/F10 热键、麦克风、TTS、OverlayCanvas 标注与 DSH 胶囊全部照常。重新打开设置 true 后，若当前不在 DSH，400ms 内恢复显示。
+- 验证（前台为 Edge，避免打断用户）：
+  - `floatingBar=true` → Win32 `IsWindowVisible(overlay)=True`；
+  - 设为 `false` → 0.9s 内 `visible=False`；
+  - 再设回 `true` → `visible=True`；
+  - 最后为用户设为 `false`：当前悬浮条已隐藏；`skydive_flow_diag` 热键 F9/F10 已注册、sidecar 运行中。
+- 单测 39 项（Client 设置面板 5→6 个复选框；新增 `floatingBar=false` RPC 断言，未新增测试数）。
+- 未做：系统托盘图标/右键关闭（如果以后想要“最小化到托盘”，可再加）。

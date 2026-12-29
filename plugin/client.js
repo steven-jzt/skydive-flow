@@ -156,6 +156,7 @@ window.__ModuleLoader__.load({
             checkRow('safetyGate', '高危操作需确认（删除/支付/发送等）'),
             checkRow('reflect', '完成后自审（较慢）'),
             checkRow('bargeIn', '播报时可直接说话打断'),
+            checkRow('floatingBar', '显示左上角黑色悬浮条（切到其他应用时）'),
             stepper('maxVisualSteps', '视觉轮数上限', 1, 8),
             stepper('earlyMinChars', '提前执行最少字数', 4, 30),
             h('div', { style: { fontSize: 10, opacity: .55, marginTop: 4 } }, '自动保存到 ~/.dsh-skydive-flow/config.json'),

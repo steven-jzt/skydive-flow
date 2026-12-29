@@ -1445,6 +1445,7 @@ namespace SkydiveFlow
         bool hotkeyOk, hotkeyTalkOk, hotkeyStopOk;
         int talkDownAt;
         float uiScale = 1f;
+        bool floatingBarEnabled = true;
         int S(float v) { return (int)Math.Round(v * uiScale); }
         Rectangle allowRect, denyRect;
 
@@ -1579,7 +1580,7 @@ namespace SkydiveFlow
             try
             {
                 bool dshForeground = Actions.IsDshWindow(Win32.GetForegroundWindow());
-                bool shouldShow = !dshForeground;
+                bool shouldShow = floatingBarEnabled && !dshForeground;
                 if (shouldShow && !Visible) Show();
                 else if (!shouldShow && Visible) Hide();
             }
@@ -1738,6 +1739,9 @@ namespace SkydiveFlow
         }
 
         public void SetBargeIn(bool on) { mic.SetBargeIn(on); }
+
+        /// <summary>是否允许显示左上角黑色悬浮条（隐藏后热键、语音、TTS 与 DSH 胶囊照常）。</summary>
+        public void SetFloatingBar(bool on) { floatingBarEnabled = on; SyncOverlayVisibility(); }
 
         public void ApplyOverlay(Dictionary<string, object> a)
         {
@@ -2044,6 +2048,12 @@ namespace SkydiveFlow
             {
                 bool on = Bridge.Bool(d, "on");
                 form.Invoke(new Action(delegate { form.SetBargeIn(on); }));
+                return;
+            }
+            if (cmd == "floating_bar")
+            {
+                bool on = Bridge.Bool(d, "on", true);
+                form.Invoke(new Action(delegate { form.SetFloatingBar(on); }));
                 return;
             }
             if (cmd == "overlay_clear")

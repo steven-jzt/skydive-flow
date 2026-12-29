@@ -6,12 +6,13 @@
 
 **下载试用（给朋友）**：打开 [Releases](https://github.com/steven-jzt/skydive-flow/releases) 下载最新的 `SkydiveFlow-<版本>.zip` → 完整解压 → 双击 `install.cmd` → 按脚本提示在 DSH 里添加插件。详细步骤、安全与隐私、FAQ 见 [docs/INSTALL.md](docs/INSTALL.md)。
 
-> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。v0.2.2 借鉴 DSH 内置 CUA 的“按应用授权”思路，加入**受保护应用拦截**（`protectedApps`）与调研笔记 [docs/research/dsh-cua-notes.md](docs/research/dsh-cua-notes.md)。v0.2.3 修正“最小化桌面”只收当前最上层窗口，新增**恢复刚刚最小化的窗口**（`window restore_last`）与“只说不做却声称完成”的自动校验。v0.2.4 修复**左上角/右上角同时出现两个输入窗口**：同一时间只显示一个输入入口。
+> v0.2.0 新增：**屏幕指导标注**（`point/circle/arrow/label/clear`，全屏置顶、鼠标穿透、不进截图）与**声学 barge-in**（播报时直接说话即可打断并继续聆听）。v0.2.1 增加可选**唤醒词**（`wakeWord`，防会议/视频人声被当指令）、`skydive_flow_overlay` 工具与正版调研笔记（[docs/research/skydive-genuine-notes.md](docs/research/skydive-genuine-notes.md)）。v0.2.2 借鉴 DSH 内置 CUA 的“按应用授权”思路，加入**受保护应用拦截**（`protectedApps`）与调研笔记 [docs/research/dsh-cua-notes.md](docs/research/dsh-cua-notes.md)。v0.2.3 修正“最小化桌面”只收当前最上层窗口，新增**恢复刚刚最小化的窗口**（`window restore_last`）与“只说不做却声称完成”的自动校验。v0.2.4 修复**左上角/右上角同时出现两个输入窗口**：同一时间只显示一个输入入口。v0.2.5 增加 `floatingBar` 开关：**左上角黑色悬浮条可以彻底关掉/隐藏**（热键、语音、TTS 与 DSH 胶囊照常）。
 
 ## 它能做什么
 
 - 在 DSH 里点右上角 Skydive Flow 胶囊的「开始聆听」，或按 `Ctrl+Alt+F9`/`Fn+F9` 开始**持续聆听**；在其他应用里也可以单击左上角黑色浮窗（或同样按热键）：说话 → 边说边转写 → 模型流式输出动作 → 桌面立即执行 → TTS 播报回复；再点/再按一次停止。
 - **单一输入入口（v0.2.4）**：DSH 在前台时只显示右上角的 Skydive Flow 胶囊（文字指令/设置/开始聆听），左上角黑色全局悬浮条自动隐藏；切到其他应用（或最小化 DSH）时才显示左上角悬浮条。这样不会同时出现两个“输入窗口”；全局热键 F9/F10 始终有效。
+- **关闭/最小化黑色悬浮条（v0.2.5，`floatingBar`）**：在 DSH 右上角胶囊 → 设置里取消勾选「显示左上角黑色悬浮条（切到其他应用时）」，或调用 `skydive_flow_settings({"set":{"floatingBar":false}})`。关掉后左上角黑色悬浮条在**任何应用上都不显示**（相当于最小化到后台），但 sidecar、F9/F10 热键、语音、TTS 和 DSH 胶囊全部照常；想恢复时重新勾选即可。
 - **边说边做**：语音稳定到一定长度且含动作词时提前执行；执行期间可继续补充/改口（转向时保留已完成步骤）。
 - **多步任务**：模型输出 `look` 后自动重新抓取截图、携带“已执行动作 + 上一轮备注”继续决策（默认最多 4 轮，可在设置里调 1–8）。
 - **随时打断**：F10 / 胶囊「急停」/ 语音“停止、取消、停、急停”；TTS 播报中单击浮窗或按 F9 会打断播报并保持/开启聆听。
@@ -35,7 +36,7 @@
 ## 目录结构
 
 ```
-plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.4）
+plugin/                         DSH 插件包 @local/dsh-skydive-flow（v0.2.5）
   index.js                      Host：工具注册、decide/reflect 模型调用、语音转写桥、安全门禁、RPC、设置
   engine.js                     与宿主无关的流式编排引擎（纯 ESM）+ 风险词评估
   client.js                     Web Client：shell.overlay 胶囊、确认/急停/输入/设置面板

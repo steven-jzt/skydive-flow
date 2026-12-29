@@ -12,7 +12,7 @@
 
 ## 安装（3 步）
 
-1. 把 Release 里的 `SkydiveFlow-<版本>.zip`（当前 v0.2.4 为 `SkydiveFlow-0.2.4.zip`）**完整解压**到任意文件夹（不要在压缩包里直接运行）。
+1. 把 Release 里的 `SkydiveFlow-<版本>.zip`（当前 v0.2.5 为 `SkydiveFlow-0.2.5.zip`）**完整解压**到任意文件夹（不要在压缩包里直接运行）。
 2. 双击 `install.cmd`。脚本会：
    - 把插件复制到 `%LOCALAPPDATA%\SkydiveFlow\plugin`；
    - 检查你的 DSH 环境；

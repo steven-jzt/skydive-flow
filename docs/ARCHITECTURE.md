@@ -412,3 +412,11 @@ sidecar → Host：
   - 隐藏不影响 `RegisterHotKey`（热键注册在窗口句柄上）与消息循环；`Application.Run(form)` 只在窗口关闭时退出，不会因为 `Hide()` 结束。`OverlayCanvas` 标注层不受影响。
 - 验证：反射调用 `IsDshWindow`：DSH 窗口（hwnd 265194）→ True，Edge 窗口（hwnd 1379994）→ False；重载后 F9/F10 注册正常、sidecar 运行中、状态 idle。实际隐藏需切回 DSH 触发（未强行改变用户前台窗口）。
 - 未做：把右上角面板再折叠/精简为单一胶囊、或提供“在 DSH 也显示黑色悬浮条”的设置；如需要可后续加。
+
+## 30. 关闭/最小化黑色悬浮条：`floatingBar`（v0.2.5）
+
+- 设置：`SETTINGS_KEYS` 增加 `floatingBar`（默认 true）；`effectiveSettings()` 返回 `config.floatingBar !== false`；`persistSettings` 按布尔键解析，Host 在 sidecar `hello` 与设置变更时发 `{cmd:'floating_bar', on}`。
+- Client：设置面板在 `bargeIn` 之后新增 `checkRow('floatingBar', '显示左上角黑色悬浮条（切到其他应用时）')`；改设置走现有 `/skydive-flow set-settings`。
+- sidecar `OverlayForm`：`floatingBarEnabled` 默认 true；`SetFloatingBar(bool on)` 更新后立即 `SyncOverlayVisibility()`；`SyncOverlayVisibility`：`shouldShow = floatingBarEnabled && !Actions.IsDshWindow(Win32.GetForegroundWindow())`；`HandleCommand` 的 `floating_bar` 通过 `form.Invoke` 调用 `SetFloatingBar`。
+- 效果：`floatingBar=false` 时黑条在任何前台应用上都不显示（最小化到后台）；F9/F10、语音、TTS、OverlayCanvas、DSH 胶囊不受影响。恢复 true 且不在 DSH 时 400ms 内重新显示。
+- 验证：Edge 前台时切换 `floatingBar` true→false→true，`IsWindowVisible(overlay)` 依次为 True/False/True；最后设为 false 已隐藏。39 项 JS 单测通过（Client 复选框 6 个 + floatingBar RPC）。
